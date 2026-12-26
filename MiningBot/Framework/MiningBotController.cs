@@ -57,9 +57,6 @@ namespace MiningBot.Framework
         /// <summary>Stop the whole bot if nothing at all has happened for this many ticks (10 seconds).</summary>
         private const int NoProgressLimitTicks = 600;
 
-        /// <summary>When digging toward a buried ore node, how far (in tiles) the bot is willing to dig.</summary>
-        private const int MaxDigDistanceForResource = 6;
-
         private readonly IModHelper helper;
         private readonly Func<ModConfig> getConfig;
 
@@ -82,6 +79,7 @@ namespace MiningBot.Framework
         private int changingFloorTicks;
         private Point? knownLadder;
         private readonly HashSet<Point> ignoredTiles = new();
+        private readonly Dictionary<Point, bool> terrain = new();
 
         private Monster? foe;
         private int foeLastHealth;
@@ -96,6 +94,9 @@ namespace MiningBot.Framework
         }
 
         public bool Active => this.state != State.Idle;
+
+        /// <summary>Whether the game's pathfinder is currently walking the player for the bot.</summary>
+        public bool IsWalking => this.state == State.Walking && Game1.player?.controller != null;
 
         /*********
         ** Starting and stopping
@@ -279,6 +280,7 @@ namespace MiningBot.Framework
             this.foe = null;
             this.knownLadder = null;
             this.ignoredTiles.Clear();
+            this.terrain.Clear();
             this.ignoredMonsters.Clear();
             this.walkFailures = 0;
             this.noProgressTicks = 0;
@@ -334,16 +336,18 @@ namespace MiningBot.Framework
                 return;
             }
 
-            if (player.UsingTool)
+            // Let a swing or a pick-up animation finish first.
+            if (player.UsingTool || !player.CanMove)
             {
                 return;
             }
 
-            FloorScan scan = FloorScanner.Scan(shaft, player, config, this.ignoredTiles, this.knownLadder);
+            FloorScan scan = FloorScanner.Scan(shaft, player, config, this.ignoredTiles, this.knownLadder, this.terrain);
             this.knownLadder = scan.LadderTile;
 
-            Target? next = this.ChooseTarget(scan, config);
-            if (next == null)
+            Reachable? goal = ChooseGoal(scan, config);
+            Target? next = goal != null ? scan.FirstStepToward(goal.Value.Tile) : null;
+            if (goal == null || next == null)
             {
                 if (shaft.mineLevel == MineShaft.bottomOfMineLevel)
                 {
@@ -361,103 +365,66 @@ namespace MiningBot.Framework
                 return;
             }
 
-            Logger.Trace($"Floor {shaft.mineLevel}: next is {next.Kind} at {next.Tile}, standing at {next.Stand}, {next.WalkDistance} steps away ({scan.Frontier.Count} breakables in reach, {scan.ReachableTiles} walkable tiles, ladder {(scan.LadderTile == null ? "not found" : scan.Ladder == null ? "walled in" : "reachable")}).");
+            Logger.Trace($"Floor {shaft.mineLevel}: heading for {goal.Value.Kind} at {goal.Value.Tile} (effort {goal.Value.Effort}); next is {next.Kind} at {next.Tile}, standing at {next.Stand}, {next.WalkDistance} steps away ({scan.Reachables.Count} things in reach, {scan.TilesExamined} tiles examined, ladder {(scan.LadderTile == null ? "not found" : scan.Ladder == null ? "out of reach" : "in reach")}).");
             this.target = next;
             this.swingsAtTarget = 0;
             this.missedSwings = 0;
             this.BeginWalk(shaft, player, config);
         }
 
-        /// <summary>Picks the next target according to the chosen mode.</summary>
-        private Target? ChooseTarget(FloorScan scan, ModConfig config)
+        /// <summary>
+        /// Picks what to go for next according to the chosen mode. The scan lists everything
+        /// least effort first, so the first match is always the cheapest one to get.
+        /// </summary>
+        private static Reachable? ChooseGoal(FloorScan scan, ModConfig config)
         {
             switch (config.Mode)
             {
                 case MiningMode.ResourcesFirst:
+                    foreach (Reachable candidate in scan.Reachables)
                     {
-                        // The scan lists things nearest first, so the first match is the nearest.
-                        Target? resource = scan.Frontier.FirstOrDefault(p => p.Kind == TargetKind.Resource);
-                        if (resource != null)
+                        if (candidate.Kind != TargetKind.Rock)
                         {
-                            return resource;
+                            return candidate;
                         }
-
-                        Target? container = scan.Frontier.FirstOrDefault(p => p.Kind == TargetKind.Container);
-                        if (container != null)
-                        {
-                            return container;
-                        }
-
-                        Target? dig = DigToward(scan.Frontier, scan.BuriedResources, MaxDigDistanceForResource);
-                        if (dig != null)
-                        {
-                            return dig;
-                        }
-
-                        return this.LadderRule(scan);
                     }
 
+                    return LadderRule(scan);
+
                 case MiningMode.ClearFloor:
-                    return scan.Frontier.FirstOrDefault() ?? scan.Ladder;
+                    if (scan.Reachables.Count > 0)
+                    {
+                        return scan.Reachables[0];
+                    }
+
+                    return scan.Ladder;
 
                 default:
-                    return this.LadderRule(scan);
+                    return LadderRule(scan);
             }
         }
 
         /// <summary>
-        /// "Get to the ladder": take it if it can be reached, dig toward it if it's walled in,
-        /// and otherwise break the nearest stone, since any stone can reveal the ladder.
+        /// "Get to the ladder": head for it if there is one, digging through rocks when that is
+        /// quicker than walking around. With no ladder yet, go for the stone that takes the
+        /// least effort, since any stone can reveal the ladder.
         /// </summary>
-        private Target? LadderRule(FloorScan scan)
+        private static Reachable? LadderRule(FloorScan scan)
         {
             if (scan.Ladder != null)
             {
                 return scan.Ladder;
             }
 
-            if (scan.LadderTile != null)
+            foreach (Reachable candidate in scan.Reachables)
             {
-                return DigToward(scan.Frontier, new List<Point> { scan.LadderTile.Value }, int.MaxValue);
-            }
-
-            return scan.Frontier.FirstOrDefault(p => p.IsStone);
-        }
-
-        /// <summary>
-        /// Picks the stone to break in order to tunnel toward something that is walled in.
-        /// It balances how far the player has to walk against how close the stone is to the goal.
-        /// </summary>
-        private static Target? DigToward(List<Target> frontier, List<Point> goals, int maxGap)
-        {
-            Target? best = null;
-            int bestScore = int.MaxValue;
-
-            foreach (Target candidate in frontier)
-            {
-                if (!candidate.IsStone)
+                if (candidate.Kind == TargetKind.Rock || candidate.Kind == TargetKind.Resource)
                 {
-                    continue;
-                }
-
-                foreach (Point goal in goals)
-                {
-                    int gap = Math.Abs(candidate.Tile.X - goal.X) + Math.Abs(candidate.Tile.Y - goal.Y);
-                    if (gap > maxGap)
-                    {
-                        continue;
-                    }
-
-                    int score = candidate.WalkDistance + gap * 3;
-                    if (score < bestScore)
-                    {
-                        bestScore = score;
-                        best = candidate;
-                    }
+                    return candidate;
                 }
             }
 
-            return best;
+            return null;
         }
 
         /*********
@@ -489,6 +456,7 @@ namespace MiningBot.Framework
                 return;
             }
 
+            player.setRunning(true);
             player.controller = walk;
             this.lastWalkPosition = player.Position;
             this.stuckTicks = 0;
@@ -577,6 +545,12 @@ namespace MiningBot.Framework
                 return;
             }
 
+            if (this.target.Kind == TargetKind.Forage)
+            {
+                this.PickUp(shaft, player);
+                return;
+            }
+
             if (this.target.Kind != TargetKind.Ladder)
             {
                 this.swingsAtTarget = 0;
@@ -596,8 +570,35 @@ namespace MiningBot.Framework
         }
 
         /*********
-        ** Step 3: swing until it breaks
+        ** Step 3: swing until it breaks (or just pick it up)
         *********/
+
+        /// <summary>Picks up a loose item such as quartz, the same way clicking on it does.</summary>
+        private void PickUp(MineShaft shaft, Farmer player)
+        {
+            if (this.target == null)
+            {
+                this.state = State.Planning;
+                return;
+            }
+
+            Point tile = this.target.Tile;
+            player.Halt();
+            FaceTile(player, tile);
+            shaft.checkAction(new Location(tile.X, tile.Y), Game1.viewport, player);
+
+            // Still there: the backpack has no room for it, or it can't be picked up. Leave it.
+            if (FloorScanner.Classify(shaft, tile, this.getConfig()) == TargetKind.Forage)
+            {
+                Logger.Trace($"Couldn't pick up the item at {tile}; skipping it.");
+                this.ignoredTiles.Add(tile);
+            }
+
+            this.target = null;
+            this.noProgressTicks = 0;
+            this.waitTicks = 4;
+            this.state = State.Planning;
+        }
 
         private void UpdateMining(MineShaft shaft, Farmer player, ModConfig config)
         {
@@ -687,9 +688,9 @@ namespace MiningBot.Framework
                 return false;
             }
 
-            return target.Kind == TargetKind.Container
-                ? kind == TargetKind.Container
-                : kind != TargetKind.Container;
+            return target.IsStone
+                ? kind == TargetKind.Rock || kind == TargetKind.Resource
+                : kind == target.Kind;
         }
 
         /*********

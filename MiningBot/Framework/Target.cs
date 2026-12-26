@@ -14,6 +14,9 @@ namespace MiningBot.Framework
         /// <summary>A barrel or crate.</summary>
         Container,
 
+        /// <summary>Something lying on the floor that is picked up by hand: quartz, crystals, mushrooms.</summary>
+        Forage,
+
         /// <summary>The ladder down.</summary>
         Ladder
     }

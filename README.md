@@ -18,7 +18,7 @@ This is an early version for personal use. It only runs in the regular Mines (fl
 | Mode | What it does |
 | --- | --- |
 | Ladder first | Takes the ladder as soon as one exists. Until then it breaks the nearest rocks, since any rock can reveal the ladder. |
-| Resources first | Mines every ore and gem node it can get to (digging through plain rock if a node is walled in), then follows the ladder rule. |
+| Resources first | Mines every ore and gem node and picks up every loose item (quartz, crystals, mushrooms) it can get to, then follows the ladder rule. |
 | Clear the floor | Breaks everything it can reach, then takes the ladder. |
 
 Change the mode and the other settings in-game with [Generic Mod Config Menu](https://www.nexusmods.com/stardewvalley/mods/5098), or by editing `config.json` in the mod's folder.
@@ -27,10 +27,10 @@ Change the mode and the other settings in-game with [Generic Mod Config Menu](ht
 
 The bot repeats one loop:
 
-1. **Look at the floor.** Starting from your farmer, it spreads outward one tile at a time and notes every rock, ore node, barrel and ladder it can walk up to.
-2. **Pick the nearest target** that the current mode cares about.
-3. **Walk next to it** using the game's pathfinder.
-4. **Swing until it breaks**, then look at the floor again.
+1. **Look at the floor.** Starting from your farmer, it spreads outward one tile at a time and works out how much effort it takes to get to every rock, ore node, barrel, loose item and ladder. Walking a tile costs one step. A rock can be passed too, at the price of the swings it takes to break. So the bot knows when digging straight through a few rocks beats walking the long way round.
+2. **Pick the least-effort target** that the current mode cares about.
+3. **Walk next to it** using the game's pathfinder. If rocks are in the way, the first of them becomes the target.
+4. **Swing until it breaks** (or pick the item up), then look at the floor again.
 
 When the target is the ladder, it goes down and starts over on the next floor.
 
@@ -48,12 +48,17 @@ Two things are checked constantly and interrupt the loop:
 | Take the ladder automatically | On | If off, the bot walks to the ladder and stops. |
 | Floors per run | 0 | Stop after this many floors. 0 means no limit. |
 | Break barrels and crates | On | Used by "Resources first" and "Clear the floor". |
+| Pick up loose items | On | Quartz, crystals, mushrooms and the like. Used by "Resources first" and "Clear the floor". |
 | Fight nearby monsters | On | Swap to a weapon and swing when a monster is close. |
 | Monster distance | 2 tiles | How close a monster must be. |
 | Stop below health % | 40 | Hands control back when health drops below this. |
 | Stop below energy | 15 | Stops when energy drops to this amount. |
 | Stop at time | 2400 | Game clock time to stop at (2400 is midnight). |
 | Stop when backpack is full | On | Stops when no backpack slot is empty. |
+
+## The walking animation
+
+Normally the game resets the walk animation on every tick in which no movement key is held, so a farmer moved by the pathfinder glides along on one frame. MiningBot uses [Harmony](https://stardewvalleywiki.com/Modding:Modder_Guide/APIs/Harmony) to ignore those resets while the bot is walking. If a game update ever breaks that patch, the mod logs a warning and carries on without it.
 
 ## Building
 

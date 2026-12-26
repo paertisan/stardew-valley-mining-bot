@@ -8,7 +8,7 @@ namespace MiningBot.Framework
         /// <summary>Take the ladder as soon as one exists; otherwise break the nearest rocks until one appears.</summary>
         LadderFirst,
 
-        /// <summary>Mine every ore and gem node that can be reached, then follow the ladder rule.</summary>
+        /// <summary>Mine every ore and gem node and pick up every loose item that can be reached, then follow the ladder rule.</summary>
         ResourcesFirst,
 
         /// <summary>Break everything that can be reached, then take the ladder.</summary>
@@ -23,6 +23,7 @@ namespace MiningBot.Framework
         public bool AutoDescend { get; set; } = true;
         public int FloorsPerRun { get; set; } = 0;
         public bool BreakContainers { get; set; } = true;
+        public bool CollectItems { get; set; } = true;
 
         public bool FightMonsters { get; set; } = true;
         public int MonsterRange { get; set; } = 2;

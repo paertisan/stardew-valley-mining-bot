@@ -28,6 +28,7 @@ namespace MiningBot
             this.config = helper.ReadConfig<ModConfig>();
             Logger.SetMonitor(this.Monitor);
             this.bot = new MiningBotController(helper, () => this.config);
+            WalkAnimationFix.Apply(this.ModManifest.UniqueID, () => this.bot?.IsWalking == true);
 
             helper.Events.Input.ButtonPressed += this.OnButtonPressed;
             helper.Events.GameLoop.UpdateTicked += this.OnUpdateTicked;
@@ -152,6 +153,13 @@ namespace MiningBot
                 tooltip: () => i18n.Get("config.break_containers.desc"),
                 getValue: () => this.config.BreakContainers,
                 setValue: value => this.config.BreakContainers = value
+            );
+            configMenu.AddBoolOption(
+                mod: this.ModManifest,
+                name: () => i18n.Get("config.collect_items.name"),
+                tooltip: () => i18n.Get("config.collect_items.desc"),
+                getValue: () => this.config.CollectItems,
+                setValue: value => this.config.CollectItems = value
             );
 
             // monsters

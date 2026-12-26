@@ -27,7 +27,7 @@
   "config.section.safety": "When to stop",
 
   "config.mode.name": "Mode",
-  "config.mode.desc": "Ladder first: head down as fast as possible. Resources first: mine ore and gem nodes, then go down. Clear the floor: break everything, then go down.",
+  "config.mode.desc": "Ladder first: head down as fast as possible. Resources first: mine ore and gem nodes and pick up loose items, then go down. Clear the floor: break everything, then go down.",
   "config.toggle_key.name": "Start/stop key",
   "config.toggle_key.desc": "Starts the bot anywhere in the Mines. You can also right-click a rock while holding your pickaxe. Any button press stops it.",
   "config.auto_descend.name": "Take the ladder automatically",
@@ -36,6 +36,8 @@
   "config.floors_per_run.desc": "Stop after going down this many floors. 0 means no limit.",
   "config.break_containers.name": "Break barrels and crates",
   "config.break_containers.desc": "Used by the 'Resources first' and 'Clear the floor' modes.",
+  "config.collect_items.name": "Pick up loose items",
+  "config.collect_items.desc": "Pick up quartz, crystals, mushrooms and other items lying on the floor. Used by the 'Resources first' and 'Clear the floor' modes.",
 
   "config.fight.name": "Fight nearby monsters",
   "config.fight.desc": "Switch to the best weapon on your toolbar and swing when a monster is close, then switch back.",

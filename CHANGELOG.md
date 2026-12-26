@@ -1,3 +1,9 @@
+# MiningBot v0.2.0
+
+- "Resources first" and "Clear the floor" now pick up loose items such as quartz, fire quartz, earth crystals and frozen tears.
+- Smarter routes: the bot weighs walking around rocks against digging through them and takes whichever is less effort.
+- The walking animation now plays while the bot moves the farmer.
+
 # MiningBot v0.1.0
 
 Forked from WaterBot v1.4.1 and turned into a mining bot.

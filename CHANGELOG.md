@@ -1,3 +1,17 @@
+# MiningBot v0.1.0
+
+Forked from WaterBot v1.4.1 and turned into a mining bot.
+
+- Works in the regular Mines (floors 1-120).
+- Three modes: ladder first, resources first, clear the floor.
+- Switches to the best weapon on the toolbar when a monster is close, then back to the pickaxe.
+- Stops on low health, low energy, late hour, full backpack, treasure floors, or when nothing is left to do.
+- Start by right-clicking a rock with the pickaxe or pressing B. Any button stops it.
+
+Everything below this line is the original WaterBot changelog.
+
+---
+
 # v1.2.1
 
 🐛 Bug Fix

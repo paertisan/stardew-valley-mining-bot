@@ -1,6 +1,6 @@
 ﻿using StardewModdingAPI;
 
-namespace BotFramework
+namespace MiningBot.Framework
 {
     /// <summary>
     /// Static method of printing to <see cref="IMonitor"/>.

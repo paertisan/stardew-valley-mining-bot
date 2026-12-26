@@ -1,0 +1,53 @@
+{
+  "process.start": "Mining bot started ({{mode}})",
+  "process.interrupt": "Mining bot stopped",
+
+  "stop.not_in_mines": "The mining bot only works inside the Mines",
+  "stop.mines_only": "This version only works in the regular Mines",
+  "stop.no_pickaxe": "Put a pickaxe on your toolbar first",
+  "stop.left": "Left the Mines - mining bot stopped",
+  "stop.health": "Health is low - mining bot stopped",
+  "stop.stamina": "Too tired - mining bot stopped",
+  "stop.time": "It's getting late - mining bot stopped",
+  "stop.inventory": "Backpack is full - mining bot stopped",
+  "stop.nothing_left": "Nothing left to break and no ladder - mining bot stopped",
+  "stop.monster_floor": "This floor needs its monsters cleared - mining bot stopped",
+  "stop.bottom": "Reached the bottom of the Mines!",
+  "stop.at_ladder": "Found the ladder - mining bot stopped",
+  "stop.treasure": "Treasure chest on this floor - open it, then start the bot again",
+  "stop.floor_limit": "Floor limit reached - mining bot stopped",
+  "stop.stuck": "The mining bot got stuck and stopped",
+
+  "mode.LadderFirst": "Ladder first",
+  "mode.ResourcesFirst": "Resources first",
+  "mode.ClearFloor": "Clear the floor",
+
+  "config.section.mining": "Mining",
+  "config.section.combat": "Monsters",
+  "config.section.safety": "When to stop",
+
+  "config.mode.name": "Mode",
+  "config.mode.desc": "Ladder first: head down as fast as possible. Resources first: mine ore and gem nodes, then go down. Clear the floor: break everything, then go down.",
+  "config.toggle_key.name": "Start/stop key",
+  "config.toggle_key.desc": "Starts the bot anywhere in the Mines. You can also right-click a rock while holding your pickaxe. Any button press stops it.",
+  "config.auto_descend.name": "Take the ladder automatically",
+  "config.auto_descend.desc": "If off, the bot walks to the ladder and stops there.",
+  "config.floors_per_run.name": "Floors per run",
+  "config.floors_per_run.desc": "Stop after going down this many floors. 0 means no limit.",
+  "config.break_containers.name": "Break barrels and crates",
+  "config.break_containers.desc": "Used by the 'Resources first' and 'Clear the floor' modes.",
+
+  "config.fight.name": "Fight nearby monsters",
+  "config.fight.desc": "Switch to the best weapon on your toolbar and swing when a monster is close, then switch back.",
+  "config.monster_range.name": "Monster distance (tiles)",
+  "config.monster_range.desc": "How close a monster must be before the bot stops mining to fight it.",
+
+  "config.stop_health.name": "Stop below health %",
+  "config.stop_health.desc": "The bot hands control back when your health drops below this percentage.",
+  "config.stop_stamina.name": "Stop below energy",
+  "config.stop_stamina.desc": "The bot stops when your energy drops to this amount.",
+  "config.stop_time.name": "Stop at time",
+  "config.stop_time.desc": "Game clock time to stop at, e.g. 2400 is midnight and 2600 is 2am.",
+  "config.stop_inventory.name": "Stop when backpack is full",
+  "config.stop_inventory.desc": "Stop when there is no empty backpack slot left."
+}

@@ -1,3 +1,11 @@
+# MiningBot v0.4.0
+
+- Works in Skull Cavern, including jumping down holes (optional).
+- Works in Stardew Valley Expanded's Highlands Cavern and Iridium Quarry. These have no way down, so the run ends when nothing is left.
+- Breaks large boulders: mine rocks, meteorites, and the ore and gem boulders added through Item Extensions (for example by Lumisteria Glimmering Clumps and Nodes). Special boulders count as resources.
+- Leaves alone any mod-added node or boulder that needs a different tool or a better pickaxe.
+- Searches nearby first and only scans a whole large map when nothing close by fits.
+
 # MiningBot v0.3.0
 
 - When the bot stops by itself, it opens the backpack so the game is paused. The reason is shown again when the backpack is closed. Can be turned off in the settings.

@@ -1,15 +1,26 @@
 # MiningBot
 
-**MiningBot** is a [Stardew Valley](https://www.stardewvalley.net/) mod that mines for you in the Mines. It walks your farmer to rocks, swings the pickaxe, finds the ladder, and swaps to your weapon when a monster gets close.
+**MiningBot** is a [Stardew Valley](https://www.stardewvalley.net/) mod that mines for you. It walks your farmer to rocks, swings the pickaxe, finds the way down, and swaps to your weapon when a monster gets close.
 
 It is a fork of [WaterBot](https://github.com/andyruwruw/stardew-valley-water-bot) by andyruwruw, and works the same way: it moves your real farmer with the game's own pathfinder and uses your real tools, so time, energy and tool strength all still matter.
 
-This is an early version for personal use. It only runs in the regular Mines (floors 1-120).
+This is an early version for personal use.
+
+## Where it works
+
+| Area | Notes |
+| --- | --- |
+| The Mines | Floors 1-120. |
+| Skull Cavern | Takes ladders and, if you allow it, jumps down holes. |
+| Highlands Cavern (Stardew Valley Expanded) | One big map with no way down. The run ends when nothing is left. |
+| Iridium Quarry (Stardew Valley Expanded) | Same. The monsters here are far stronger than the bot's simple fighting can handle, so expect the low-health stop. |
+
+In the two Expanded areas there is no ladder, so "Ladder first" behaves like "Resources first".
 
 ## How to use
 
 1. Put a pickaxe (and a weapon, if you want it to fight) on your toolbar.
-2. Go into the Mines.
+2. Go to one of the areas above.
 3. Either **right-click a rock while holding the pickaxe**, or press **B**.
 4. Press any button to take control back.
 
@@ -18,8 +29,16 @@ This is an early version for personal use. It only runs in the regular Mines (fl
 | Mode | What it does |
 | --- | --- |
 | Ladder first | Takes the ladder as soon as one exists. Until then it breaks the nearest rocks, since any rock can reveal the ladder. |
-| Resources first | Mines every ore and gem node and picks up every loose item (quartz, crystals, mushrooms) it can get to, then follows the ladder rule. |
+| Resources first | Mines every ore and gem node, breaks special boulders, and picks up every loose item (quartz, crystals, mushrooms) it can get to, then follows the ladder rule. |
 | Clear the floor | Breaks everything it can reach, then takes the ladder. |
+
+## Boulders
+
+Large two-by-two boulders are broken when your pickaxe is strong enough, and treated as walls when it isn't.
+
+- **Special boulders** count as resources: meteorites (gold pickaxe or better) and the ore and gem boulders added by content packs for [Item Extensions](https://www.nexusmods.com/stardewvalley/mods/20357), such as Lumisteria Glimmering Clumps and Nodes. "Resources first" and "Clear the floor" both go for them.
+- **Plain boulders** (the large rocks in the Mines and the Highlands Cavern) are broken by "Clear the floor", and by any mode when digging through one is the quickest way to somewhere.
+- Boulders that need a weapon or an axe are left alone.
 
 Change the mode and the other settings in-game with [Generic Mod Config Menu](https://www.nexusmods.com/stardewvalley/mods/5098), or by editing `config.json` in the mod's folder.
 
@@ -44,8 +63,9 @@ Two things are checked constantly and interrupt the loop:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Mode | Ladder first | See above. |
-| Start/stop key | B | Starts the bot anywhere in the Mines. |
+| Start/stop key | B | Starts the bot in any area it works in. |
 | Take the ladder automatically | On | If off, the bot walks to the ladder and stops. |
+| Jump down holes in Skull Cavern | On | Holes drop 3-15 floors and cost 3 health per floor. The bot only jumps when the worst possible fall would still leave you above the low-health stop. |
 | Floors per run | 0 | Stop after this many floors. 0 means no limit. |
 | Break barrels and crates | On | Used by "Resources first" and "Clear the floor". |
 | Pick up loose items | On | Quartz, crystals, mushrooms and the like. Used by "Resources first" and "Clear the floor". |

@@ -1,8 +1,8 @@
 {
   "Name": "MiningBot",
   "Author": "paertisan",
-  "Version": "0.3.0",
-  "Description": "Mines for you in the Mines: breaks rocks, finds the ladder, and swaps to your weapon when monsters get close. Forked from WaterBot by andyruwruw.",
+  "Version": "0.4.0",
+  "Description": "Mines for you in the Mines, Skull Cavern and SVE's Highlands Cavern and Iridium Quarry: breaks rocks, finds the way down, and swaps to your weapon when monsters get close. Forked from WaterBot by andyruwruw.",
   "UniqueID": "paertisan.MiningBot",
   "EntryDll": "MiningBot.dll",
   "MinimumApiVersion": "4.0.0",

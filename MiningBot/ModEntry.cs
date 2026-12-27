@@ -3,7 +3,6 @@ using MiningBot.Framework;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
 using StardewValley;
-using StardewValley.Locations;
 using StardewValley.Tools;
 using SObject = StardewValley.Object;
 
@@ -35,7 +34,7 @@ namespace MiningBot
             helper.Events.Display.MenuChanged += (s, e) => this.bot?.OnMenuChanged(e.OldMenu, e.NewMenu);
             helper.Events.GameLoop.DayEnding += (s, e) => this.bot?.Reset();
             helper.Events.GameLoop.ReturnedToTitle += (s, e) => this.bot?.Reset();
-            helper.Events.GameLoop.GameLaunched += (s, e) => this.SetUpConfigMenu();
+            helper.Events.GameLoop.GameLaunched += (s, e) => this.OnGameLaunched();
         }
 
         /// <summary>
@@ -83,19 +82,43 @@ namespace MiningBot
         }
 
         /// <summary>
-        /// Whether the player is in the Mines, holding a pickaxe, with the cursor on a rock.
+        /// Whether the player is in an area the bot works in, holding a pickaxe, with the cursor
+        /// on a rock or boulder.
         /// </summary>
         private bool IsAimingPickaxeAtRock(ICursorPosition cursor)
         {
-            if (Game1.currentLocation is not MineShaft shaft || Game1.player?.CurrentTool is not Pickaxe)
+            GameLocation here = Game1.currentLocation;
+            if (Areas.Identify(here) == null || Game1.player?.CurrentTool is not Pickaxe)
                 return false;
 
-            return IsRock(shaft, cursor.GrabTile) || IsRock(shaft, cursor.Tile);
+            return IsRock(here, cursor.GrabTile) || IsRock(here, cursor.Tile);
         }
 
-        private static bool IsRock(MineShaft shaft, Vector2 tile)
+        private static bool IsRock(GameLocation here, Vector2 tile)
         {
-            return shaft.Objects.TryGetValue(tile, out SObject? obj) && obj != null && obj.IsBreakableStone();
+            if (here.Objects.TryGetValue(tile, out SObject? obj) && obj != null && obj.IsBreakableStone())
+                return true;
+
+            return FloorScanner.GetBoulderAt(here, new Point((int)tile.X, (int)tile.Y)) != null;
+        }
+
+        /// <summary>
+        /// Raised once after the game and all mods have loaded, which is when other mods' APIs
+        /// become available.
+        /// </summary>
+        private void OnGameLaunched()
+        {
+            // Item Extensions is the mod behind content-pack boulders such as Lumisteria's.
+            try
+            {
+                Boulders.ItemExtensions = this.Helper.ModRegistry.GetApi<IItemExtensionsApi>("mistyspring.ItemExtensions");
+            }
+            catch (Exception ex)
+            {
+                this.Monitor.Log($"Couldn't connect to Item Extensions; boulders added by content packs will be left alone.\n{ex}", LogLevel.Warn);
+            }
+
+            this.SetUpConfigMenu();
         }
 
         private void SetUpConfigMenu()
@@ -138,6 +161,13 @@ namespace MiningBot
                 tooltip: () => i18n.Get("config.auto_descend.desc"),
                 getValue: () => this.config.AutoDescend,
                 setValue: value => this.config.AutoDescend = value
+            );
+            configMenu.AddBoolOption(
+                mod: this.ModManifest,
+                name: () => i18n.Get("config.use_holes.name"),
+                tooltip: () => i18n.Get("config.use_holes.desc"),
+                getValue: () => this.config.UseHoles,
+                setValue: value => this.config.UseHoles = value
             );
             configMenu.AddNumberOption(
                 mod: this.ModManifest,

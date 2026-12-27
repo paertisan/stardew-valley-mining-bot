@@ -1,4 +1,5 @@
 using Microsoft.Xna.Framework;
+using StardewValley.TerrainFeatures;
 
 namespace MiningBot.Framework
 {
@@ -17,8 +18,17 @@ namespace MiningBot.Framework
         /// <summary>Something lying on the floor that is picked up by hand: quartz, crystals, mushrooms.</summary>
         Forage,
 
+        /// <summary>A large two-by-two boulder of ordinary rock.</summary>
+        Boulder,
+
+        /// <summary>A large two-by-two boulder that holds something valuable: a meteorite, or an ore or gem boulder added by a mod.</summary>
+        ResourceBoulder,
+
         /// <summary>The ladder down.</summary>
-        Ladder
+        Ladder,
+
+        /// <summary>A hole in Skull Cavern that drops several floors at once.</summary>
+        Hole
     }
 
     /// <summary>
@@ -46,6 +56,13 @@ namespace MiningBot.Framework
             this.WalkDistance = walkDistance;
         }
 
+        /// <summary>The boulder itself, when the target is one.</summary>
+        public ResourceClump? Clump;
+
         public bool IsStone => this.Kind == TargetKind.Rock || this.Kind == TargetKind.Resource;
+
+        public bool IsBoulder => this.Kind == TargetKind.Boulder || this.Kind == TargetKind.ResourceBoulder;
+
+        public bool IsExit => this.Kind == TargetKind.Ladder || this.Kind == TargetKind.Hole;
     }
 }

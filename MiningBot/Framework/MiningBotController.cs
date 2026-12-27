@@ -16,9 +16,9 @@ namespace MiningBot.Framework
     /// Runs the bot. Once started, <see cref="Update"/> is called on every game tick (60 times a
     /// second) and decides what the player should be doing right now.
     ///
-    /// The loop is: look at the floor, pick the nearest worthwhile target, walk next to it,
-    /// swing until it breaks, then look again. Monsters and the stop conditions are checked on
-    /// every tick and interrupt whatever step is in progress.
+    /// The loop is: look at the floor, pick the least-effort target, walk next to it, swing until
+    /// it breaks, then look again. Monsters and the stop conditions are checked on every tick and
+    /// interrupt whatever step is in progress.
     /// </summary>
     class MiningBotController
     {
@@ -39,7 +39,7 @@ namespace MiningBot.Framework
             /// <summary>Swinging the weapon at a nearby monster.</summary>
             Fighting,
 
-            /// <summary>Took the ladder; waiting for the next floor to load.</summary>
+            /// <summary>Took a ladder or hole; waiting for the next floor to load.</summary>
             ChangingFloor
         }
 
@@ -58,6 +58,15 @@ namespace MiningBot.Framework
         /// <summary>Stop the whole bot if nothing at all has happened for this many ticks (10 seconds).</summary>
         private const int NoProgressLimitTicks = 600;
 
+        /// <summary>How long to wait for the next floor before giving up (15 seconds).</summary>
+        private const int ChangingFloorLimitTicks = 900;
+
+        /// <summary>First look this far (in effort) for a target; only look farther if nothing turns up.</summary>
+        private const int NearbyEffort = 80;
+
+        /// <summary>The most health a fall down a Skull Cavern hole can cost: 15 floors at 3 health each.</summary>
+        private const int MaxFallDamage = 45;
+
         private readonly IModHelper helper;
         private readonly Func<ModConfig> getConfig;
 
@@ -67,18 +76,22 @@ namespace MiningBot.Framework
         private int waitTicks;
         private int swingCooldown;
         private int swingsAtTarget;
+        private int swingLimit;
         private int missedSwings;
         private int lastTargetHealth;
         private int noProgressTicks;
+        private int frozenTicks;
 
         private Vector2 lastWalkPosition;
         private int stuckTicks;
         private int walkFailures;
 
-        private int currentLevel;
+        private GameLocation? location;
+        private AreaKind area;
+        private int levelBeforeExit;
+        private bool fellDownHole;
         private int floorsDescended;
         private int changingFloorTicks;
-        private Point? knownLadder;
         private readonly HashSet<Point> ignoredTiles = new();
         private readonly Dictionary<Point, bool> terrain = new();
 
@@ -107,7 +120,7 @@ namespace MiningBot.Framework
         ** Starting and stopping
         *********/
 
-        /// <summary>Starts the bot on the current mine floor.</summary>
+        /// <summary>Starts the bot in the area the player is standing in.</summary>
         public void Start()
         {
             if (this.Active || !Context.IsWorldReady)
@@ -115,15 +128,11 @@ namespace MiningBot.Framework
                 return;
             }
 
-            if (Game1.currentLocation is not MineShaft shaft)
+            GameLocation here = Game1.currentLocation;
+            AreaKind? kind = Areas.Identify(here);
+            if (kind == null)
             {
-                this.ShowMessage("stop.not_in_mines", HUDMessage.error_type);
-                return;
-            }
-
-            if (!IsRegularMines(shaft))
-            {
-                this.ShowMessage("stop.mines_only", HUDMessage.error_type);
+                this.ShowMessage("stop.unsupported_area", HUDMessage.error_type);
                 return;
             }
 
@@ -137,12 +146,12 @@ namespace MiningBot.Framework
             this.noProgressTicks = 0;
             this.swingCooldown = 0;
             this.swappedToWeapon = false;
-            this.BeginFloor(shaft, settleTicks: 0);
+            this.BeginFloor(here, kind.Value, settleTicks: 0);
 
             ModConfig config = this.getConfig();
-            string mode = this.helper.Translation.Get("mode." + config.Mode);
+            string mode = this.helper.Translation.Get("mode." + GetEffectiveMode(config, kind.Value));
             Game1.addHUDMessage(new HUDMessage(this.helper.Translation.Get("process.start", new { mode }), HUDMessage.newQuest_type));
-            Logger.Info($"Started on floor {shaft.mineLevel} in mode {config.Mode}.");
+            Logger.Info($"Started in {here.NameOrUniqueName} ({kind.Value}) in mode {config.Mode}.");
         }
 
         /// <summary>Stops the bot because the player pressed a button.</summary>
@@ -177,6 +186,7 @@ namespace MiningBot.Framework
             this.state = State.Idle;
             this.target = null;
             this.foe = null;
+            this.location = null;
             this.stopMenu = null;
             this.stopMessageKey = null;
         }
@@ -190,9 +200,11 @@ namespace MiningBot.Framework
             }
 
             Logger.Info($"Stopped: {messageKey}.");
+            bool stillInArea = ReferenceEquals(Game1.currentLocation, this.location);
             this.state = State.Idle;
             this.target = null;
             this.foe = null;
+            this.location = null;
 
             Farmer player = Game1.player;
             if (player != null)
@@ -213,7 +225,7 @@ namespace MiningBot.Framework
             this.ShowMessage(messageKey, messageType);
 
             // Open the backpack so the game is paused until the player is ready to take over.
-            if (pause && this.getConfig().OpenMenuOnStop && Context.IsPlayerFree && !Game1.fadeToBlack && Game1.currentLocation is MineShaft)
+            if (pause && stillInArea && this.getConfig().OpenMenuOnStop && Context.IsPlayerFree && !Game1.fadeToBlack)
             {
                 this.stopMenu = new GameMenu();
                 this.stopMessageKey = messageKey;
@@ -243,22 +255,19 @@ namespace MiningBot.Framework
                 return;
             }
 
-            if (Game1.currentLocation is not MineShaft shaft)
+            GameLocation here = Game1.currentLocation;
+            if (!ReferenceEquals(here, this.location))
             {
-                this.Stop("stop.left", HUDMessage.error_type);
-                return;
-            }
-
-            // Arrived on a different floor some other way (elevator, falling, another mod).
-            if (shaft.mineLevel != this.currentLevel)
-            {
-                if (!IsRegularMines(shaft))
+                // The player is somewhere else: a different floor reached some other way
+                // (elevator, another mod), or they have walked out of the area altogether.
+                AreaKind? kind = Areas.Identify(here);
+                if (kind == null || kind == AreaKind.OpenMap || this.area == AreaKind.OpenMap)
                 {
-                    this.Stop("stop.mines_only", HUDMessage.error_type);
+                    this.Stop("stop.left", HUDMessage.error_type, pause: false);
                     return;
                 }
 
-                this.BeginFloor(shaft, settleTicks: 20);
+                this.BeginFloor(here, kind.Value, settleTicks: 20);
             }
 
             // Do nothing while a menu, dialogue or cutscene is on screen.
@@ -283,7 +292,7 @@ namespace MiningBot.Framework
                 return;
             }
 
-            if (config.FightMonsters && this.UpdateCombat(shaft, player, config))
+            if (config.FightMonsters && this.UpdateCombat(here, player, config))
             {
                 return;
             }
@@ -291,15 +300,15 @@ namespace MiningBot.Framework
             switch (this.state)
             {
                 case State.Planning:
-                    this.UpdatePlanning(shaft, player, config);
+                    this.UpdatePlanning(here, player, config);
                     break;
 
                 case State.Walking:
-                    this.UpdateWalking(shaft, player, config);
+                    this.UpdateWalking(here, player, config);
                     break;
 
                 case State.Mining:
-                    this.UpdateMining(shaft, player, config);
+                    this.UpdateMining(here, player, config);
                     break;
 
                 case State.Fighting:
@@ -309,18 +318,19 @@ namespace MiningBot.Framework
             }
         }
 
-        /// <summary>Resets everything the bot knows about the floor it is on.</summary>
-        private void BeginFloor(MineShaft shaft, int settleTicks)
+        /// <summary>Resets everything the bot knows about the floor or map it is on.</summary>
+        private void BeginFloor(GameLocation here, AreaKind kind, int settleTicks)
         {
-            this.currentLevel = shaft.mineLevel;
+            this.location = here;
+            this.area = kind;
             this.target = null;
             this.foe = null;
-            this.knownLadder = null;
             this.ignoredTiles.Clear();
             this.terrain.Clear();
             this.ignoredMonsters.Clear();
             this.walkFailures = 0;
             this.noProgressTicks = 0;
+            this.frozenTicks = 0;
             this.waitTicks = settleTicks;
             this.state = State.Planning;
         }
@@ -365,7 +375,7 @@ namespace MiningBot.Framework
         ** Step 1: look at the floor and pick a target
         *********/
 
-        private void UpdatePlanning(MineShaft shaft, Farmer player, ModConfig config)
+        private void UpdatePlanning(GameLocation here, Farmer player, ModConfig config)
         {
             if (this.waitTicks > 0)
             {
@@ -374,59 +384,106 @@ namespace MiningBot.Framework
             }
 
             // Let a swing or a pick-up animation finish first.
-            if (player.UsingTool || !player.CanMove)
+            if (player.UsingTool)
             {
                 return;
             }
 
-            FloorScan scan = FloorScanner.Scan(shaft, player, config, this.ignoredTiles, this.knownLadder, this.terrain);
-            this.knownLadder = scan.LadderTile;
+            if (!player.CanMove)
+            {
+                // Nothing on screen is holding the player (that was checked already), so if they
+                // stay frozen for two seconds, let them go. This happens after a fall down a hole.
+                if (++this.frozenTicks < 120)
+                {
+                    return;
+                }
 
-            Reachable? goal = ChooseGoal(scan, config);
+                Logger.Trace("The player was frozen with nothing on screen; releasing them.");
+                player.CanMove = true;
+            }
+
+            this.frozenTicks = 0;
+
+            MiningMode mode = GetEffectiveMode(config, this.area);
+            bool allowHoles = this.area == AreaKind.SkullCavern && config.UseHoles && CanSurviveFall(player, config);
+
+            // Look nearby first. Only search the whole area when nothing close by fits.
+            FloorScan scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, NearbyEffort);
+            Reachable? goal = ChooseGoal(scan, mode, this.area);
+            if (goal == null && scan.Truncated)
+            {
+                scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, int.MaxValue);
+                goal = ChooseGoal(scan, mode, this.area);
+            }
+
             Target? next = goal != null ? scan.FirstStepToward(goal.Value.Tile) : null;
             if (goal == null || next == null)
             {
-                if (shaft.mineLevel == MineShaft.bottomOfMineLevel)
-                {
-                    this.Stop("stop.bottom", HUDMessage.achievement_type);
-                }
-                else if (shaft.mustKillAllMonstersToAdvance() && shaft.EnemyCount > 0)
-                {
-                    this.Stop("stop.monster_floor", HUDMessage.error_type);
-                }
-                else
-                {
-                    this.Stop("stop.nothing_left", HUDMessage.error_type);
-                }
-
+                this.StopBecauseNothingIsLeft(here);
                 return;
             }
 
-            Logger.Trace($"Floor {shaft.mineLevel}: heading for {goal.Value.Kind} at {goal.Value.Tile} (effort {goal.Value.Effort}); next is {next.Kind} at {next.Tile}, standing at {next.Stand}, {next.WalkDistance} steps away ({scan.Reachables.Count} things in reach, {scan.TilesExamined} tiles examined, ladder {(scan.LadderTile == null ? "not found" : scan.Ladder == null ? "out of reach" : "in reach")}).");
+            Logger.Trace($"{here.NameOrUniqueName}: heading for {goal.Value.Kind} at {goal.Value.Tile} (effort {goal.Value.Effort}); next is {next.Kind} at {next.Tile}, standing at {next.Stand}, {next.WalkDistance} steps away ({scan.Reachables.Count} things in reach, {scan.TilesExamined} tiles examined, way down {(!scan.HasExit ? "not found" : scan.Exit == null ? "out of reach" : "in reach")}).");
             this.target = next;
             this.swingsAtTarget = 0;
             this.missedSwings = 0;
-            this.BeginWalk(shaft, player, config);
+            this.BeginWalk(here, player, config);
+        }
+
+        private void StopBecauseNothingIsLeft(GameLocation here)
+        {
+            if (this.area == AreaKind.OpenMap)
+            {
+                this.Stop("stop.area_done", HUDMessage.achievement_type);
+            }
+            else if (here is MineShaft shaft && this.area == AreaKind.Mines && shaft.mineLevel == MineShaft.bottomOfMineLevel)
+            {
+                this.Stop("stop.bottom", HUDMessage.achievement_type);
+            }
+            else if (here is MineShaft monsterFloor && monsterFloor.mustKillAllMonstersToAdvance() && monsterFloor.EnemyCount > 0)
+            {
+                this.Stop("stop.monster_floor", HUDMessage.error_type);
+            }
+            else if (here is MineShaft cavern && this.area == AreaKind.SkullCavern && this.getConfig().UseHoles && !CanSurviveFall(Game1.player, this.getConfig()) && FloorScanner.HasHole(cavern))
+            {
+                this.Stop("stop.hole_unsafe", HUDMessage.error_type);
+            }
+            else
+            {
+                this.Stop("stop.nothing_left", HUDMessage.error_type);
+            }
         }
 
         /// <summary>
-        /// Picks what to go for next according to the chosen mode. The scan lists everything
-        /// least effort first, so the first match is always the cheapest one to get.
+        /// The mode the bot actually follows. An open map has no ladder to look for, so "ladder
+        /// first" behaves like "resources first" there.
         /// </summary>
-        private static Reachable? ChooseGoal(FloorScan scan, ModConfig config)
+        private static MiningMode GetEffectiveMode(ModConfig config, AreaKind kind)
         {
-            switch (config.Mode)
+            return kind == AreaKind.OpenMap && config.Mode == MiningMode.LadderFirst
+                ? MiningMode.ResourcesFirst
+                : config.Mode;
+        }
+
+        /// <summary>
+        /// Picks what to go for next according to the mode. The scan lists everything least
+        /// effort first, so the first match is always the cheapest one to get.
+        /// </summary>
+        private static Reachable? ChooseGoal(FloorScan scan, MiningMode mode, AreaKind kind)
+        {
+            switch (mode)
             {
                 case MiningMode.ResourcesFirst:
                     foreach (Reachable candidate in scan.Reachables)
                     {
-                        if (candidate.Kind != TargetKind.Rock)
+                        // Everything except plain stone and plain boulders counts as a resource.
+                        if (candidate.Kind != TargetKind.Rock && candidate.Kind != TargetKind.Boulder)
                         {
                             return candidate;
                         }
                     }
 
-                    return LadderRule(scan);
+                    return kind == AreaKind.OpenMap ? null : ExitRule(scan);
 
                 case MiningMode.ClearFloor:
                     if (scan.Reachables.Count > 0)
@@ -434,23 +491,23 @@ namespace MiningBot.Framework
                         return scan.Reachables[0];
                     }
 
-                    return scan.Ladder;
+                    return scan.Exit;
 
                 default:
-                    return LadderRule(scan);
+                    return ExitRule(scan);
             }
         }
 
         /// <summary>
-        /// "Get to the ladder": head for it if there is one, digging through rocks when that is
-        /// quicker than walking around. With no ladder yet, go for the stone that takes the
-        /// least effort, since any stone can reveal the ladder.
+        /// "Get to the way down": head for it if there is one, digging through rocks when that is
+        /// quicker than walking around. With none yet, go for the stone that takes the least
+        /// effort, since any stone can reveal a ladder.
         /// </summary>
-        private static Reachable? LadderRule(FloorScan scan)
+        private static Reachable? ExitRule(FloorScan scan)
         {
-            if (scan.Ladder != null)
+            if (scan.Exit != null)
             {
-                return scan.Ladder;
+                return scan.Exit;
             }
 
             foreach (Reachable candidate in scan.Reachables)
@@ -464,11 +521,18 @@ namespace MiningBot.Framework
             return null;
         }
 
+        /// <summary>Whether the player would still be above the low-health stop after the worst possible fall.</summary>
+        private static bool CanSurviveFall(Farmer player, ModConfig config)
+        {
+            int lowHealth = player.maxHealth * config.StopBelowHealthPercent / 100;
+            return player.health - MaxFallDamage > lowHealth;
+        }
+
         /*********
         ** Step 2: walk next to the target
         *********/
 
-        private void BeginWalk(MineShaft shaft, Farmer player, ModConfig config)
+        private void BeginWalk(GameLocation here, Farmer player, ModConfig config)
         {
             if (this.target == null)
             {
@@ -478,16 +542,16 @@ namespace MiningBot.Framework
 
             if (player.TilePoint == this.target.Stand)
             {
-                this.OnArrived(shaft, player, config);
+                this.OnArrived(here, player, config);
                 return;
             }
 
             // The game's own pathfinder does the walking, exactly as in WaterBot.
-            PathFindController walk = new(player, shaft, this.target.Stand, -1);
+            PathFindController walk = new(player, here, this.target.Stand, -1);
             if (walk.pathToEndPoint == null || walk.pathToEndPoint.Count == 0)
             {
                 Logger.Trace($"No path to {this.target.Stand}; skipping {this.target.Kind} at {this.target.Tile}.");
-                this.ignoredTiles.Add(this.target.Tile);
+                this.Ignore(this.target);
                 this.target = null;
                 this.state = State.Planning;
                 return;
@@ -500,7 +564,7 @@ namespace MiningBot.Framework
             this.state = State.Walking;
         }
 
-        private void UpdateWalking(MineShaft shaft, Farmer player, ModConfig config)
+        private void UpdateWalking(GameLocation here, Farmer player, ModConfig config)
         {
             if (this.target == null)
             {
@@ -514,7 +578,7 @@ namespace MiningBot.Framework
             {
                 if (player.TilePoint == this.target.Stand)
                 {
-                    this.OnArrived(shaft, player, config);
+                    this.OnArrived(here, player, config);
                 }
                 else
                 {
@@ -525,7 +589,7 @@ namespace MiningBot.Framework
             }
 
             // Something else broke the target while we were on the way.
-            if (!IsTargetStillThere(shaft, this.target, config))
+            if (!IsTargetStillThere(here, this.target, config))
             {
                 this.CancelWalk(player);
                 this.target = null;
@@ -553,7 +617,7 @@ namespace MiningBot.Framework
         {
             if (this.target != null && ++this.walkFailures >= 2)
             {
-                this.ignoredTiles.Add(this.target.Tile);
+                this.Ignore(this.target);
                 this.walkFailures = 0;
             }
 
@@ -571,7 +635,7 @@ namespace MiningBot.Framework
             }
         }
 
-        private void OnArrived(MineShaft shaft, Farmer player, ModConfig config)
+        private void OnArrived(GameLocation here, Farmer player, ModConfig config)
         {
             this.walkFailures = 0;
             this.noProgressTicks = 0;
@@ -584,14 +648,22 @@ namespace MiningBot.Framework
 
             if (this.target.Kind == TargetKind.Forage)
             {
-                this.PickUp(shaft, player);
+                this.PickUp(here, player);
                 return;
             }
 
-            if (this.target.Kind != TargetKind.Ladder)
+            if (!this.target.IsExit)
             {
                 this.swingsAtTarget = 0;
                 this.missedSwings = 0;
+                this.swingLimit = MaxSwingsPerTarget;
+
+                // A big boulder with a weak pickaxe can legitimately take more swings than that.
+                if (this.target.Clump != null && Boulders.TryDescribe(this.target.Clump, FloorScanner.FindPickaxe(player), out _, out int swings))
+                {
+                    this.swingLimit = Math.Max(MaxSwingsPerTarget, swings * 2);
+                }
+
                 this.state = State.Mining;
                 return;
             }
@@ -603,7 +675,21 @@ namespace MiningBot.Framework
                 return;
             }
 
-            this.TakeLadder(shaft, player);
+            this.TakeExit(here, player);
+        }
+
+        /// <summary>Stops the bot from going for something again on this floor.</summary>
+        private void Ignore(Target skipped)
+        {
+            if (skipped.Clump != null)
+            {
+                foreach (Point tile in FloorScanner.GetTiles(skipped.Clump))
+                {
+                    this.ignoredTiles.Add(tile);
+                }
+            }
+
+            this.ignoredTiles.Add(skipped.Tile);
         }
 
         /*********
@@ -611,7 +697,7 @@ namespace MiningBot.Framework
         *********/
 
         /// <summary>Picks up a loose item such as quartz, the same way clicking on it does.</summary>
-        private void PickUp(MineShaft shaft, Farmer player)
+        private void PickUp(GameLocation here, Farmer player)
         {
             if (this.target == null)
             {
@@ -622,10 +708,10 @@ namespace MiningBot.Framework
             Point tile = this.target.Tile;
             player.Halt();
             FaceTile(player, tile);
-            shaft.checkAction(new Location(tile.X, tile.Y), Game1.viewport, player);
+            here.checkAction(new Location(tile.X, tile.Y), Game1.viewport, player);
 
             // Still there: the backpack has no room for it, or it can't be picked up. Leave it.
-            if (FloorScanner.Classify(shaft, tile, this.getConfig()) == TargetKind.Forage)
+            if (FloorScanner.Classify(here, tile, this.getConfig()) == TargetKind.Forage)
             {
                 Logger.Trace($"Couldn't pick up the item at {tile}; skipping it.");
                 this.ignoredTiles.Add(tile);
@@ -637,9 +723,9 @@ namespace MiningBot.Framework
             this.state = State.Planning;
         }
 
-        private void UpdateMining(MineShaft shaft, Farmer player, ModConfig config)
+        private void UpdateMining(GameLocation here, Farmer player, ModConfig config)
         {
-            if (this.target == null || !IsTargetStillThere(shaft, this.target, config))
+            if (this.target == null || !IsTargetStillThere(here, this.target, config))
             {
                 // Broken. Wait a moment so a ladder revealed underneath has time to appear.
                 this.target = null;
@@ -670,7 +756,7 @@ namespace MiningBot.Framework
 
             // If the last swings didn't hurt the rock, the bot is missing it; leave it alone
             // rather than waste energy.
-            int health = GetStoneHealth(shaft, this.target);
+            int health = GetTargetHealth(here, this.target);
             if (this.swingsAtTarget > 0 && health >= 0 && health >= this.lastTargetHealth)
             {
                 this.missedSwings++;
@@ -682,10 +768,10 @@ namespace MiningBot.Framework
 
             this.lastTargetHealth = health;
 
-            if (++this.swingsAtTarget > MaxSwingsPerTarget || this.missedSwings >= MaxMissedSwings)
+            if (++this.swingsAtTarget > this.swingLimit || this.missedSwings >= MaxMissedSwings)
             {
                 Logger.Trace($"Giving up on {this.target.Kind} at {this.target.Tile} after {this.swingsAtTarget - 1} swings ({this.missedSwings} missed).");
-                this.ignoredTiles.Add(this.target.Tile);
+                this.Ignore(this.target);
                 this.target = null;
                 this.state = State.Planning;
                 return;
@@ -700,10 +786,15 @@ namespace MiningBot.Framework
             this.noProgressTicks = 0;
         }
 
-        /// <summary>How many more hits a stone needs, or -1 if the target isn't a stone.</summary>
-        private static int GetStoneHealth(MineShaft shaft, Target target)
+        /// <summary>How many more hits a stone or boulder needs, or -1 if that can't be told.</summary>
+        private static int GetTargetHealth(GameLocation here, Target target)
         {
-            if (target.IsStone && shaft.Objects.TryGetValue(new Vector2(target.Tile.X, target.Tile.Y), out SObject? obj) && obj != null)
+            if (target.IsBoulder)
+            {
+                return target.Clump != null ? (int)Math.Ceiling(target.Clump.health.Value) : -1;
+            }
+
+            if (target.IsStone && here.Objects.TryGetValue(new Vector2(target.Tile.X, target.Tile.Y), out SObject? obj) && obj != null)
             {
                 return obj.MinutesUntilReady;
             }
@@ -712,14 +803,19 @@ namespace MiningBot.Framework
         }
 
         /// <summary>Whether the thing the bot is heading for still exists.</summary>
-        private static bool IsTargetStillThere(MineShaft shaft, Target target, ModConfig config)
+        private static bool IsTargetStillThere(GameLocation here, Target target, ModConfig config)
         {
-            if (target.Kind == TargetKind.Ladder)
+            if (target.IsExit)
             {
                 return true;
             }
 
-            TargetKind? kind = FloorScanner.Classify(shaft, target.Tile, config);
+            if (target.IsBoulder)
+            {
+                return target.Clump != null && here.resourceClumps.Contains(target.Clump);
+            }
+
+            TargetKind? kind = FloorScanner.Classify(here, target.Tile, config);
             if (kind == null)
             {
                 return false;
@@ -731,12 +827,12 @@ namespace MiningBot.Framework
         }
 
         /*********
-        ** Step 4: take the ladder
+        ** Step 4: go down
         *********/
 
-        private void TakeLadder(MineShaft shaft, Farmer player)
+        private void TakeExit(GameLocation here, Farmer player)
         {
-            if (this.target == null)
+            if (this.target == null || here is not MineShaft shaft)
             {
                 this.state = State.Planning;
                 return;
@@ -745,15 +841,26 @@ namespace MiningBot.Framework
             player.Halt();
             FaceTile(player, this.target.Tile);
 
-            // Same call the game makes when you click the ladder.
-            Location ladder = new(this.target.Tile.X, this.target.Tile.Y);
-            if (!shaft.checkAction(ladder, Game1.viewport, player))
+            if (this.target.Kind == TargetKind.Hole)
             {
-                this.ignoredTiles.Add(this.target.Tile);
-                this.knownLadder = null;
-                this.target = null;
-                this.state = State.Planning;
-                return;
+                // Same thing the game does when you answer "jump" at a hole.
+                Logger.Trace($"Jumping down the hole at {this.target.Tile}.");
+                shaft.enterMineShaft();
+                this.fellDownHole = true;
+            }
+            else
+            {
+                // Same call the game makes when you click the ladder.
+                Location ladder = new(this.target.Tile.X, this.target.Tile.Y);
+                if (!shaft.checkAction(ladder, Game1.viewport, player))
+                {
+                    this.Ignore(this.target);
+                    this.target = null;
+                    this.state = State.Planning;
+                    return;
+                }
+
+                this.fellDownHole = false;
             }
 
             if (this.swappedToWeapon)
@@ -762,7 +869,7 @@ namespace MiningBot.Framework
                 this.swappedToWeapon = false;
             }
 
-            this.floorsDescended++;
+            this.levelBeforeExit = shaft.mineLevel;
             this.target = null;
             this.changingFloorTicks = 0;
             this.state = State.ChangingFloor;
@@ -770,25 +877,40 @@ namespace MiningBot.Framework
 
         private void UpdateChangingFloor()
         {
-            if (++this.changingFloorTicks > NoProgressLimitTicks)
+            if (++this.changingFloorTicks > ChangingFloorLimitTicks)
             {
                 this.Stop("stop.stuck", HUDMessage.error_type);
                 return;
             }
 
-            if (Game1.currentLocation is not MineShaft shaft || shaft.mineLevel == this.currentLevel || !Context.CanPlayerMove || Game1.fadeToBlack)
+            // After a fall the game shows "You fell N levels" and waits for a click.
+            if (this.fellDownHole && Game1.activeClickableMenu is DialogueBox message && this.changingFloorTicks % 30 == 0)
+            {
+                message.receiveLeftClick(0, 0, playSound: false);
+            }
+
+            if (Game1.currentLocation is not MineShaft shaft || ReferenceEquals(shaft, this.location) || !Context.IsPlayerFree || Game1.fadeToBlack)
             {
                 return;
             }
 
-            if (!IsRegularMines(shaft))
+            // After a ladder, wait for the player to be handed back. After a fall the game can
+            // leave them frozen; the planning step deals with that.
+            if (!this.fellDownHole && !Game1.player.CanMove)
             {
-                this.Stop("stop.mines_only", HUDMessage.error_type);
+                return;
+            }
+
+            AreaKind? kind = Areas.Identify(shaft);
+            if (kind == null)
+            {
+                this.Stop("stop.left", HUDMessage.error_type, pause: false);
                 return;
             }
 
             ModConfig config = this.getConfig();
-            this.BeginFloor(shaft, settleTicks: 20);
+            this.floorsDescended += Math.Max(1, shaft.mineLevel - this.levelBeforeExit);
+            this.BeginFloor(shaft, kind.Value, settleTicks: 20);
             Logger.Info($"Arrived on floor {shaft.mineLevel}.");
 
             if (config.FloorsPerRun > 0 && this.floorsDescended >= config.FloorsPerRun)
@@ -810,10 +932,10 @@ namespace MiningBot.Framework
         /// Fights a monster that has come within range. Returns true while the bot is busy
         /// fighting, which pauses the mining loop.
         /// </summary>
-        private bool UpdateCombat(MineShaft shaft, Farmer player, ModConfig config)
+        private bool UpdateCombat(GameLocation here, Farmer player, ModConfig config)
         {
             int weaponSlot = FindBestWeapon(player);
-            Monster? nearest = weaponSlot >= 0 ? this.FindNearestMonster(shaft, player, config) : null;
+            Monster? nearest = weaponSlot >= 0 ? this.FindNearestMonster(here, player, config) : null;
 
             if (nearest == null)
             {
@@ -903,7 +1025,7 @@ namespace MiningBot.Framework
             this.state = State.Planning;
         }
 
-        private Monster? FindNearestMonster(MineShaft shaft, Farmer player, ModConfig config)
+        private Monster? FindNearestMonster(GameLocation here, Farmer player, ModConfig config)
         {
             float range = Math.Max(1, config.MonsterRange) * 64f;
             Vector2 playerPosition = player.getStandingPosition();
@@ -911,7 +1033,7 @@ namespace MiningBot.Framework
             Monster? nearest = null;
             float nearestDistance = float.MaxValue;
 
-            foreach (NPC character in shaft.characters)
+            foreach (NPC character in here.characters)
             {
                 if (character is not Monster monster || monster.Health <= 0 || monster.IsInvisible || this.ignoredMonsters.Contains(monster))
                 {
@@ -987,12 +1109,6 @@ namespace MiningBot.Framework
         /*********
         ** Small helpers
         *********/
-
-        /// <summary>Whether this is floor 1-120 of the regular Mines (not Skull Cavern or the Quarry Mine).</summary>
-        private static bool IsRegularMines(MineShaft shaft)
-        {
-            return shaft.mineLevel >= 1 && shaft.mineLevel <= MineShaft.bottomOfMineLevel;
-        }
 
         /// <summary>Whether the floor has a treasure chest that still has something in it.</summary>
         private static bool HasUnopenedChest(MineShaft shaft)

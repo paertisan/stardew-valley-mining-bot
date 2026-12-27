@@ -2,6 +2,7 @@ using Microsoft.Xna.Framework;
 using StardewValley;
 using StardewValley.Locations;
 using StardewValley.Objects;
+using StardewValley.TerrainFeatures;
 using StardewValley.Tools;
 using xTile.Layers;
 using xTile.Tiles;
@@ -35,28 +36,34 @@ namespace MiningBot.Framework
         private readonly Point start;
         private readonly Dictionary<Point, Point> cameFrom;
         private readonly Dictionary<Point, TargetKind> kinds;
+        private readonly Dictionary<Point, ResourceClump> boulderAt;
 
         /// <summary>Everything breakable or collectable the bot can get to, least effort first.</summary>
         public readonly List<Reachable> Reachables;
 
-        /// <summary>Where the ladder is on the map, if there is one.</summary>
-        public readonly Point? LadderTile;
+        /// <summary>The way down that takes the least effort to get to (possibly by digging), if there is one.</summary>
+        public readonly Reachable? Exit;
 
-        /// <summary>The ladder, if the bot can get to it (possibly by digging).</summary>
-        public readonly Reachable? Ladder;
+        /// <summary>Whether the floor has a way down at all, reachable or not.</summary>
+        public readonly bool HasExit;
 
         /// <summary>How many tiles the scan looked at.</summary>
         public readonly int TilesExamined;
 
-        public FloorScan(Point start, Dictionary<Point, Point> cameFrom, Dictionary<Point, TargetKind> kinds, List<Reachable> reachables, Point? ladderTile, Reachable? ladder, int tilesExamined)
+        /// <summary>Whether the scan stopped early at its effort limit, so there may be more farther away.</summary>
+        public readonly bool Truncated;
+
+        public FloorScan(Point start, Dictionary<Point, Point> cameFrom, Dictionary<Point, TargetKind> kinds, Dictionary<Point, ResourceClump> boulderAt, List<Reachable> reachables, Reachable? exit, bool hasExit, int tilesExamined, bool truncated)
         {
             this.start = start;
             this.cameFrom = cameFrom;
             this.kinds = kinds;
+            this.boulderAt = boulderAt;
             this.Reachables = reachables;
-            this.LadderTile = ladderTile;
-            this.Ladder = ladder;
+            this.Exit = exit;
+            this.HasExit = hasExit;
             this.TilesExamined = tilesExamined;
+            this.Truncated = truncated;
         }
 
         /// <summary>
@@ -75,7 +82,7 @@ namespace MiningBot.Framework
             Point current = goal;
             while (current != this.start)
             {
-                if (!this.cameFrom.TryGetValue(current, out Point previous) || route.Count > 10000)
+                if (!this.cameFrom.TryGetValue(current, out Point previous) || route.Count > 40000)
                 {
                     return null;
                 }
@@ -90,7 +97,9 @@ namespace MiningBot.Framework
             {
                 if (this.kinds.TryGetValue(route[i], out TargetKind kind))
                 {
-                    return new Target(route[i - 1], route[i], kind, i - 1);
+                    Target step = new(route[i - 1], route[i], kind, i - 1);
+                    this.boulderAt.TryGetValue(route[i], out step.Clump);
+                    return step;
                 }
             }
 
@@ -99,7 +108,7 @@ namespace MiningBot.Framework
     }
 
     /// <summary>
-    /// Looks at a mine floor and works out the least-effort way to everything on it.
+    /// Looks at a mining area and works out the least-effort way to everything in it.
     ///
     /// It spreads outward from the player like WaterBot's search for the nearest water, with one
     /// difference: rocks don't stop it. A rock can be passed at a price, the time it takes to
@@ -111,8 +120,11 @@ namespace MiningBot.Framework
         /// <summary>Tile number of the ladder down on the mine tilesheet.</summary>
         public const int LadderTileIndex = 173;
 
+        /// <summary>Tile number of a Skull Cavern drop-down hole on the mine tilesheet.</summary>
+        public const int HoleTileIndex = 174;
+
         /// <summary>Safety cap on how many tiles one scan will look at.</summary>
-        private const int MaxTiles = 12000;
+        private const int MaxTiles = 40000;
 
         /// <summary>One pickaxe swing takes about as long as running this many tiles.</summary>
         private const int StepsPerSwing = 2;
@@ -120,7 +132,13 @@ namespace MiningBot.Framework
         /// <summary>Extra steps charged for stopping and turning to deal with something.</summary>
         private const int StopCost = 2;
 
+        /// <summary>The tag Farm Type Manager puts on spawned items that are not meant to be picked up.</summary>
+        private const string NotForPickupKey = "Esca.FarmTypeManager/CanBePickedUp";
+
         private static readonly Point[] Directions = { new(0, -1), new(1, 0), new(0, 1), new(-1, 0) };
+
+        /// <summary>The upgrade level of the player's pickaxe as of the latest scan.</summary>
+        private static int pickaxeLevel;
 
         /// <summary>Stones that are just stone. Any other breakable stone counts as a resource node.</summary>
         private static readonly HashSet<string> PlainStoneIds = new()
@@ -130,20 +148,33 @@ namespace MiningBot.Framework
         };
 
         /// <param name="terrain">
-        /// What the bot has already learned about this floor's bare ground (true = walkable,
+        /// What the bot has already learned about this area's bare ground (true = walkable,
         /// false = solid wall). Reused between scans so each one is quick; cleared on a new floor.
         /// </param>
-        public static FloorScan Scan(MineShaft shaft, Farmer player, ModConfig config, HashSet<Point> ignoredTiles, Point? knownLadder, Dictionary<Point, bool> terrain)
+        /// <param name="allowHoles">Whether Skull Cavern holes count as a way down right now.</param>
+        /// <param name="maxEffort">Don't look farther than this much effort away.</param>
+        public static FloorScan Scan(GameLocation location, Farmer player, ModConfig config, HashSet<Point> ignoredTiles, Dictionary<Point, bool> terrain, bool allowHoles, int maxEffort)
         {
-            Point? ladderTile = knownLadder ?? FindLadder(shaft);
-            if (ladderTile != null && ignoredTiles.Contains(ladderTile.Value))
+            Dictionary<Point, TargetKind> exits = location is MineShaft shaft ? FindExits(shaft, allowHoles) : new Dictionary<Point, TargetKind>();
+            foreach (Point ignored in ignoredTiles)
             {
-                ladderTile = null;
+                exits.Remove(ignored);
             }
 
-            int width = shaft.map.Layers[0].LayerWidth;
-            int height = shaft.map.Layers[0].LayerHeight;
-            int pickaxePower = GetPickaxePower(player);
+            // Stepping on a warp tile would walk the player out of the area.
+            HashSet<Point> warpTiles = new();
+            foreach (Warp warp in location.warps)
+            {
+                warpTiles.Add(new Point(warp.X, warp.Y));
+            }
+
+            Dictionary<Point, ResourceClump> boulderAt = MapBoulders(location);
+            Pickaxe? pickaxe = FindPickaxe(player);
+            int pickaxePower = pickaxe != null ? Math.Max(1, pickaxe.UpgradeLevel + 1) + pickaxe.additionalPower.Value : 1;
+            pickaxeLevel = pickaxe?.UpgradeLevel ?? 0;
+
+            int width = location.map.Layers[0].LayerWidth;
+            int height = location.map.Layers[0].LayerHeight;
 
             Point start = player.TilePoint;
             Dictionary<Point, int> effort = new() { [start] = 0 };
@@ -151,19 +182,29 @@ namespace MiningBot.Framework
             Dictionary<Point, TargetKind> kinds = new();
             PriorityQueue<Point, int> queue = new();
             queue.Enqueue(start, 0);
+            bool truncated = false;
 
             // Standing on the ladder tile itself (the game briefly allows this right after a ladder appears).
-            if (ladderTile == start)
+            if (exits.TryGetValue(start, out TargetKind underfoot))
             {
-                kinds[start] = TargetKind.Ladder;
+                kinds[start] = underfoot;
             }
 
-            while (queue.TryDequeue(out Point current, out int currentEffort) && effort.Count < MaxTiles)
+            while (queue.TryDequeue(out Point current, out int currentEffort))
             {
                 if (currentEffort > effort[current])
                 {
                     continue;
                 }
+
+                // Everything still waiting is at least this far away, so the scan can stop here.
+                if (currentEffort > maxEffort || effort.Count >= MaxTiles)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                boulderAt.TryGetValue(current, out ResourceClump? currentBoulder);
 
                 foreach (Point direction in Directions)
                 {
@@ -176,14 +217,14 @@ namespace MiningBot.Framework
                     TargetKind? kind;
                     int price;
 
-                    if (ladderTile == next)
+                    if (exits.TryGetValue(next, out TargetKind exitKind))
                     {
-                        kind = TargetKind.Ladder;
+                        kind = exitKind;
                         price = 1;
                     }
                     else
                     {
-                        kind = Classify(shaft, next, config, out SObject? obj);
+                        kind = Classify(location, next, config, out SObject? obj);
                         if (kind != null)
                         {
                             if (ignoredTiles.Contains(next))
@@ -193,7 +234,19 @@ namespace MiningBot.Framework
 
                             price = GetPrice(kind.Value, obj, pickaxePower);
                         }
-                        else if (IsWalkable(shaft, player, next, terrain))
+                        else if (boulderAt.TryGetValue(next, out ResourceClump? boulder))
+                        {
+                            if (ignoredTiles.Contains(next) || !Boulders.TryDescribe(boulder, pickaxe, out TargetKind boulderKind, out int swings))
+                            {
+                                continue;
+                            }
+
+                            kind = boulderKind;
+
+                            // A boulder covers four tiles but only has to be broken once.
+                            price = ReferenceEquals(boulder, currentBoulder) ? 1 : StopCost + swings * StepsPerSwing;
+                        }
+                        else if (!warpTiles.Contains(next) && IsWalkable(location, player, next, terrain))
                         {
                             price = 1;
                         }
@@ -216,8 +269,8 @@ namespace MiningBot.Framework
                         kinds[next] = kind.Value;
                     }
 
-                    // The ladder is a destination, not something to walk through.
-                    if (kind != TargetKind.Ladder)
+                    // A way down is a destination, not something to walk through.
+                    if (kind != TargetKind.Ladder && kind != TargetKind.Hole)
                     {
                         queue.Enqueue(next, nextEffort);
                     }
@@ -225,34 +278,65 @@ namespace MiningBot.Framework
             }
 
             List<Reachable> reachables = new();
-            Reachable? ladder = null;
+            Dictionary<ResourceClump, Reachable> boulders = new();
+            Reachable? exit = null;
+
             foreach (KeyValuePair<Point, TargetKind> pair in kinds)
             {
                 Reachable found = new(pair.Key, pair.Value, effort[pair.Key]);
-                if (pair.Value == TargetKind.Ladder)
+
+                // Past the limit the effort figures aren't final yet, so leave those for a full scan.
+                if (truncated && found.Effort > maxEffort)
                 {
-                    ladder = found;
+                    continue;
                 }
-                else
+
+                switch (pair.Value)
                 {
-                    reachables.Add(found);
+                    case TargetKind.Ladder:
+                    case TargetKind.Hole:
+                        if (exit == null || found.Effort < exit.Value.Effort)
+                        {
+                            exit = found;
+                        }
+                        break;
+
+                    case TargetKind.Boulder:
+                    case TargetKind.ResourceBoulder:
+                        // List each boulder once, by whichever of its tiles is easiest to get to.
+                        if (boulderAt.TryGetValue(pair.Key, out ResourceClump? clump) && (!boulders.TryGetValue(clump, out Reachable best) || found.Effort < best.Effort))
+                        {
+                            boulders[clump] = found;
+                        }
+                        break;
+
+                    default:
+                        reachables.Add(found);
+                        break;
                 }
             }
 
+            reachables.AddRange(boulders.Values);
             reachables.Sort((a, b) => a.Effort.CompareTo(b.Effort));
-            return new FloorScan(start, cameFrom, kinds, reachables, ladderTile, ladder, effort.Count);
+            return new FloorScan(start, cameFrom, kinds, boulderAt, reachables, exit, exits.Count > 0, effort.Count, truncated);
         }
 
-        /// <summary>Whether the thing on a tile is something the bot deals with, and what kind.</summary>
-        public static TargetKind? Classify(MineShaft shaft, Point tile, ModConfig config, out SObject? obj)
+        /// <summary>Whether the object on a tile is something the bot deals with, and what kind.</summary>
+        public static TargetKind? Classify(GameLocation location, Point tile, ModConfig config, out SObject? obj)
         {
-            if (!shaft.Objects.TryGetValue(new Vector2(tile.X, tile.Y), out obj) || obj == null)
+            if (!location.Objects.TryGetValue(new Vector2(tile.X, tile.Y), out obj) || obj == null)
             {
                 return null;
             }
 
             if (obj.IsBreakableStone())
             {
+                // A node from a content pack that this pickaxe can't break is left alone.
+                if (!Boulders.CanBreakNode(obj, pickaxeLevel))
+                {
+                    return null;
+                }
+
                 return IsResourceNode(obj) ? TargetKind.Resource : TargetKind.Rock;
             }
 
@@ -262,7 +346,7 @@ namespace MiningBot.Framework
             }
 
             // Quartz, crystals, mushrooms and anything else the game lets you pick up by hand.
-            if (config.CollectItems && obj.IsSpawnedObject && obj is not Chest && obj.Type != "Crafting" && obj.Type != "interactive")
+            if (config.CollectItems && obj.IsSpawnedObject && obj is not Chest && obj.Type != "Crafting" && obj.Type != "interactive" && !obj.modData.ContainsKey(NotForPickupKey))
             {
                 return TargetKind.Forage;
             }
@@ -270,9 +354,9 @@ namespace MiningBot.Framework
             return null;
         }
 
-        public static TargetKind? Classify(MineShaft shaft, Point tile, ModConfig config)
+        public static TargetKind? Classify(GameLocation location, Point tile, ModConfig config)
         {
-            return Classify(shaft, tile, config, out _);
+            return Classify(location, tile, config, out _);
         }
 
         public static bool IsResourceNode(SObject obj)
@@ -280,13 +364,82 @@ namespace MiningBot.Framework
             return obj.IsBreakableStone() && !PlainStoneIds.Contains(obj.ItemId);
         }
 
-        /// <summary>Searches the whole map for the ladder down.</summary>
-        public static Point? FindLadder(MineShaft shaft)
+        /// <summary>Whether a Skull Cavern floor has a drop-down hole on it.</summary>
+        public static bool HasHole(MineShaft shaft)
         {
+            return FindExits(shaft, allowHoles: true).ContainsValue(TargetKind.Hole);
+        }
+
+        /// <summary>Finds the boulder covering a tile, if any.</summary>
+        public static ResourceClump? GetBoulderAt(GameLocation location, Point tile)
+        {
+            foreach (ResourceClump clump in location.resourceClumps)
+            {
+                if (clump != null && clump.occupiesTile(tile.X, tile.Y))
+                {
+                    return clump;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>Lists every tile covered by a boulder.</summary>
+        public static IEnumerable<Point> GetTiles(ResourceClump clump)
+        {
+            int left = (int)clump.Tile.X;
+            int top = (int)clump.Tile.Y;
+            for (int x = 0; x < clump.width.Value; x++)
+            {
+                for (int y = 0; y < clump.height.Value; y++)
+                {
+                    yield return new Point(left + x, top + y);
+                }
+            }
+        }
+
+        /// <summary>The pickaxe on the player's toolbar (the top row of the backpack), if there is one.</summary>
+        public static Pickaxe? FindPickaxe(Farmer player)
+        {
+            int slots = Math.Min(12, player.Items.Count);
+            for (int i = 0; i < slots; i++)
+            {
+                if (player.Items[i] is Pickaxe pickaxe)
+                {
+                    return pickaxe;
+                }
+            }
+
+            return null;
+        }
+
+        private static Dictionary<Point, ResourceClump> MapBoulders(GameLocation location)
+        {
+            Dictionary<Point, ResourceClump> map = new();
+            foreach (ResourceClump clump in location.resourceClumps)
+            {
+                if (clump == null)
+                {
+                    continue;
+                }
+
+                foreach (Point tile in GetTiles(clump))
+                {
+                    map[tile] = clump;
+                }
+            }
+
+            return map;
+        }
+
+        /// <summary>Searches the whole floor for ways down: ladders, and holes if they are allowed.</summary>
+        private static Dictionary<Point, TargetKind> FindExits(MineShaft shaft, bool allowHoles)
+        {
+            Dictionary<Point, TargetKind> exits = new();
             Layer? buildings = shaft.map.GetLayer("Buildings");
             if (buildings == null)
             {
-                return null;
+                return exits;
             }
 
             for (int y = 0; y < buildings.LayerHeight; y++)
@@ -294,28 +447,23 @@ namespace MiningBot.Framework
                 for (int x = 0; x < buildings.LayerWidth; x++)
                 {
                     Tile? tile = buildings.Tiles[x, y];
-                    if (tile != null && tile.TileIndex == LadderTileIndex && tile.TileSheet?.Id == "mine")
+                    if (tile == null || tile.TileSheet?.Id != "mine")
                     {
-                        return new Point(x, y);
+                        continue;
+                    }
+
+                    if (tile.TileIndex == LadderTileIndex)
+                    {
+                        exits[new Point(x, y)] = TargetKind.Ladder;
+                    }
+                    else if (tile.TileIndex == HoleTileIndex && allowHoles)
+                    {
+                        exits[new Point(x, y)] = TargetKind.Hole;
                     }
                 }
             }
 
-            return null;
-        }
-
-        /// <summary>How much damage one swing of the player's pickaxe does to a stone.</summary>
-        private static int GetPickaxePower(Farmer player)
-        {
-            foreach (Item item in player.Items)
-            {
-                if (item is Pickaxe pickaxe)
-                {
-                    return Math.Max(1, pickaxe.UpgradeLevel + 1) + pickaxe.additionalPower.Value;
-                }
-            }
-
-            return 1;
+            return exits;
         }
 
         /// <summary>What it costs, in walking steps, to clear something out of the way.</summary>
@@ -340,14 +488,14 @@ namespace MiningBot.Framework
         /// Whether the player can stand on a tile that has nothing breakable on it. This uses the
         /// same test as the game's own pathfinder, so the two always agree.
         /// </summary>
-        private static bool IsWalkable(MineShaft shaft, Farmer player, Point tile, Dictionary<Point, bool> terrain)
+        private static bool IsWalkable(GameLocation location, Farmer player, Point tile, Dictionary<Point, bool> terrain)
         {
             if (terrain.TryGetValue(tile, out bool known))
             {
                 return known;
             }
 
-            bool blocked = shaft.isCollidingPosition(
+            bool blocked = location.isCollidingPosition(
                 new Rectangle(tile.X * 64 + 1, tile.Y * 64 + 1, 62, 62),
                 Game1.viewport,
                 isFarmer: true,
@@ -361,7 +509,7 @@ namespace MiningBot.Framework
             {
                 terrain[tile] = true;
             }
-            else if (IsSolidWall(shaft, tile))
+            else if (IsSolidWall(location, tile))
             {
                 // Only remember "blocked" for real walls. A tile blocked by a monster or some
                 // other object might open up later, so that gets checked again next time.
@@ -372,15 +520,15 @@ namespace MiningBot.Framework
         }
 
         /// <summary>Whether the map itself makes a tile impassable.</summary>
-        private static bool IsSolidWall(MineShaft shaft, Point tile)
+        private static bool IsSolidWall(GameLocation location, Point tile)
         {
-            Layer? back = shaft.map.GetLayer("Back");
+            Layer? back = location.map.GetLayer("Back");
             if (back == null || back.Tiles[tile.X, tile.Y] == null)
             {
                 return true;
             }
 
-            return !shaft.isTilePassable(new Vector2(tile.X, tile.Y));
+            return location.isWaterTile(tile.X, tile.Y) || !location.isTilePassable(new Vector2(tile.X, tile.Y));
         }
     }
 }

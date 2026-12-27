@@ -21,6 +21,7 @@ namespace MiningBot.Framework
         public MiningMode Mode { get; set; } = MiningMode.LadderFirst;
         public SButton ToggleKey { get; set; } = SButton.B;
         public bool AutoDescend { get; set; } = true;
+        public bool UseHoles { get; set; } = true;
         public int FloorsPerRun { get; set; } = 0;
         public bool BreakContainers { get; set; } = true;
         public bool CollectItems { get; set; } = true;

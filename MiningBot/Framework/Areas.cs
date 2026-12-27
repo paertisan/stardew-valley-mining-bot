@@ -12,6 +12,9 @@ namespace MiningBot.Framework
         /// <summary>Skull Cavern. Leave by ladder or by jumping down a hole. No bottom.</summary>
         SkullCavern,
 
+        /// <summary>The Volcano Dungeon on Ginger Island. Leave by the stairs, which may be behind a gate opened by floor switches.</summary>
+        Volcano,
+
         /// <summary>A single open map with no way down, such as SVE's Highlands Cavern. The run ends when nothing is left.</summary>
         OpenMap
     }
@@ -41,6 +44,11 @@ namespace MiningBot.Framework
                 }
 
                 return null;
+            }
+
+            if (location is VolcanoDungeon)
+            {
+                return AreaKind.Volcano;
             }
 
             if (location != null && OpenMaps.Contains(location.Name))

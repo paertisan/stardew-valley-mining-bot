@@ -12,6 +12,7 @@ This is an early version for personal use.
 | --- | --- |
 | The Mines | Floors 1-120. |
 | Skull Cavern | Takes ladders and, if you allow it, jumps down holes. |
+| Volcano Dungeon | Walks to the stairs, steps on floor switches to open gates, and opens treasure chests. Lava is treated as a wall. Stops at the top. |
 | Highlands Cavern (Stardew Valley Expanded) | One big map with no way down. The run ends when nothing is left. |
 | Iridium Quarry (Stardew Valley Expanded) | Same. The monsters here are far stronger than the bot's simple fighting can handle, so expect the low-health stop. |
 
@@ -31,6 +32,15 @@ In the two Expanded areas there is no ladder, so "Ladder first" behaves like "Re
 | Ladder first | Takes the ladder as soon as one exists. Until then it breaks the nearest rocks, since any rock can reveal the ladder. |
 | Resources first | Mines every ore and gem node, breaks special boulders, and picks up every loose item (quartz, crystals, mushrooms) it can get to, then follows the ladder rule. |
 | Clear the floor | Breaks everything it can reach, then takes the ladder. |
+
+## The Volcano Dungeon
+
+The Volcano works a little differently from the Mines, because the stairs are there from the start and nothing has to be dug up to find them.
+
+- **Ladder first** heads straight for the stairs, digging through rocks only when that is quicker.
+- **Gates.** If the stairs are behind a dwarf gate, the bot walks over the gate's floor switches to open it. "Resources first" and "Clear the floor" also open side rooms this way before leaving.
+- **Chests.** Volcano chests spill their contents on the floor when opened, so the bot opens any it can reach, in every mode.
+- **Lava** is a wall. The bot doesn't use the watering can, so anything across lava is left alone. If lava is the only way to the stairs, the bot stops and says so.
 
 ## Boulders
 

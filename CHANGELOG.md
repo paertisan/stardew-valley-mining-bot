@@ -1,3 +1,7 @@
+# MiningBot v0.5.0
+
+- Works in the Volcano Dungeon: walks to the stairs, steps on floor switches to open dwarf gates, opens treasure chests, and stops at the top. Lava is treated as a wall.
+
 # MiningBot v0.4.0
 
 - Works in Skull Cavern, including jumping down holes (optional).

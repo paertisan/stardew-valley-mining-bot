@@ -28,7 +28,16 @@ namespace MiningBot.Framework
         Ladder,
 
         /// <summary>A hole in Skull Cavern that drops several floors at once.</summary>
-        Hole
+        Hole,
+
+        /// <summary>The stairs to the next floor of the Volcano Dungeon.</summary>
+        Stairs,
+
+        /// <summary>A floor switch in the Volcano Dungeon. Stepping on all of a gate's switches opens it.</summary>
+        Switch,
+
+        /// <summary>An unopened treasure chest in the Volcano Dungeon. Opening it spills its contents on the floor.</summary>
+        Chest
     }
 
     /// <summary>
@@ -63,6 +72,6 @@ namespace MiningBot.Framework
 
         public bool IsBoulder => this.Kind == TargetKind.Boulder || this.Kind == TargetKind.ResourceBoulder;
 
-        public bool IsExit => this.Kind == TargetKind.Ladder || this.Kind == TargetKind.Hole;
+        public bool IsExit => this.Kind == TargetKind.Ladder || this.Kind == TargetKind.Hole || this.Kind == TargetKind.Stairs;
     }
 }

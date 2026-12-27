@@ -94,6 +94,7 @@ namespace MiningBot.Framework
         private int changingFloorTicks;
         private readonly HashSet<Point> ignoredTiles = new();
         private readonly Dictionary<Point, bool> terrain = new();
+        private readonly Dictionary<Point, int> switchAttempts = new();
 
         private Monster? foe;
         private int foeLastHealth;
@@ -327,6 +328,7 @@ namespace MiningBot.Framework
             this.foe = null;
             this.ignoredTiles.Clear();
             this.terrain.Clear();
+            this.switchAttempts.Clear();
             this.ignoredMonsters.Clear();
             this.walkFailures = 0;
             this.noProgressTicks = 0;
@@ -407,8 +409,10 @@ namespace MiningBot.Framework
             MiningMode mode = GetEffectiveMode(config, this.area);
             bool allowHoles = this.area == AreaKind.SkullCavern && config.UseHoles && CanSurviveFall(player, config);
 
-            // Look nearby first. Only search the whole area when nothing close by fits.
-            FloorScan scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, NearbyEffort);
+            // Look nearby first. Only search the whole area when nothing close by fits. Volcano
+            // floors are small and their gates can be anywhere, so those are always searched whole.
+            int reach = this.area == AreaKind.Volcano ? int.MaxValue : NearbyEffort;
+            FloorScan scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, reach);
             Reachable? goal = ChooseGoal(scan, mode, this.area);
             if (goal == null && scan.Truncated)
             {
@@ -417,9 +421,34 @@ namespace MiningBot.Framework
             }
 
             Target? next = goal != null ? scan.FirstStepToward(goal.Value.Tile) : null;
+
+            if (here is VolcanoDungeon volcano)
+            {
+                // With the stairs gated off, the switches come first. The thorough modes also open
+                // side rooms before leaving.
+                bool leaving = goal != null && goal.Value.Kind == TargetKind.Stairs;
+                if (next == null || (leaving && mode != MiningMode.LadderFirst))
+                {
+                    Target? floorSwitch = this.FindSwitch(scan, volcano);
+                    if (floorSwitch != null)
+                    {
+                        Logger.Trace($"{here.NameOrUniqueName}: heading for the switch at {floorSwitch.Tile}.");
+                        this.target = floorSwitch;
+                        this.BeginWalk(here, player, config);
+                        return;
+                    }
+
+                    if (next == null && IsGateOpening(volcano))
+                    {
+                        this.waitTicks = 20;
+                        return;
+                    }
+                }
+            }
+
             if (goal == null || next == null)
             {
-                this.StopBecauseNothingIsLeft(here);
+                this.StopBecauseNothingIsLeft(here, scan);
                 return;
             }
 
@@ -430,11 +459,16 @@ namespace MiningBot.Framework
             this.BeginWalk(here, player, config);
         }
 
-        private void StopBecauseNothingIsLeft(GameLocation here)
+        private void StopBecauseNothingIsLeft(GameLocation here, FloorScan scan)
         {
             if (this.area == AreaKind.OpenMap)
             {
                 this.Stop("stop.area_done", HUDMessage.achievement_type);
+            }
+            else if (this.area == AreaKind.Volcano)
+            {
+                // The stairs exist but lava, or a gate whose switches can't be reached, is in the way.
+                this.Stop(scan.HasExit ? "stop.exit_blocked" : "stop.nothing_left", HUDMessage.error_type);
             }
             else if (here is MineShaft shaft && this.area == AreaKind.Mines && shaft.mineLevel == MineShaft.bottomOfMineLevel)
             {
@@ -483,7 +517,7 @@ namespace MiningBot.Framework
                         }
                     }
 
-                    return kind == AreaKind.OpenMap ? null : ExitRule(scan);
+                    return kind == AreaKind.OpenMap ? null : ExitRule(scan, kind);
 
                 case MiningMode.ClearFloor:
                     if (scan.Reachables.Count > 0)
@@ -494,17 +528,32 @@ namespace MiningBot.Framework
                     return scan.Exit;
 
                 default:
-                    return ExitRule(scan);
+                    return ExitRule(scan, kind);
             }
         }
 
         /// <summary>
-        /// "Get to the way down": head for it if there is one, digging through rocks when that is
-        /// quicker than walking around. With none yet, go for the stone that takes the least
-        /// effort, since any stone can reveal a ladder.
+        /// "Get to the way out": head for it if there is one, digging through rocks when that is
+        /// quicker than walking around. In the Mines and Skull Cavern, with no way down yet, go
+        /// for the stone that takes the least effort, since any stone can reveal a ladder.
         /// </summary>
-        private static Reachable? ExitRule(FloorScan scan)
+        private static Reachable? ExitRule(FloorScan scan, AreaKind kind)
         {
+            if (kind == AreaKind.Volcano)
+            {
+                // Never walk past a treasure chest, whatever the mode.
+                foreach (Reachable candidate in scan.Reachables)
+                {
+                    if (candidate.Kind == TargetKind.Chest)
+                    {
+                        return candidate;
+                    }
+                }
+
+                // The stairs are always there from the start; breaking stones reveals nothing.
+                return scan.Exit;
+            }
+
             if (scan.Exit != null)
             {
                 return scan.Exit;
@@ -519,6 +568,53 @@ namespace MiningBot.Framework
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Finds the easiest floor switch to step on, among the gates that are still shut. The
+        /// result is the next thing to do on the way there, which may be a rock in the way.
+        /// </summary>
+        private Target? FindSwitch(FloorScan scan, VolcanoDungeon volcano)
+        {
+            Point? best = null;
+            int bestEffort = int.MaxValue;
+
+            foreach (DwarfGate gate in volcano.dwarfGates)
+            {
+                if (gate.opened.Value)
+                {
+                    continue;
+                }
+
+                foreach (KeyValuePair<Point, bool> floorSwitch in gate.switches.Pairs)
+                {
+                    bool pressed = floorSwitch.Value;
+                    Point tile = floorSwitch.Key;
+                    if (pressed || this.ignoredTiles.Contains(tile) || !scan.TryGetEffort(tile, out int effort) || effort >= bestEffort)
+                    {
+                        continue;
+                    }
+
+                    best = tile;
+                    bestEffort = effort;
+                }
+            }
+
+            return best != null ? scan.FirstStepToward(best.Value, standOn: TargetKind.Switch) : null;
+        }
+
+        /// <summary>Whether a gate has had all its switches pressed and is about to slide open.</summary>
+        private static bool IsGateOpening(VolcanoDungeon volcano)
+        {
+            foreach (DwarfGate gate in volcano.dwarfGates)
+            {
+                if (!gate.opened.Value && gate.switches.Count() > 0 && gate.switches.Pairs.All(floorSwitch => floorSwitch.Value))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>Whether the player would still be above the low-health stop after the worst possible fall.</summary>
@@ -652,6 +748,18 @@ namespace MiningBot.Framework
                 return;
             }
 
+            if (this.target.Kind == TargetKind.Switch)
+            {
+                this.PressSwitch(here, player);
+                return;
+            }
+
+            if (this.target.Kind == TargetKind.Chest)
+            {
+                this.OpenChest(here, player);
+                return;
+            }
+
             if (!this.target.IsExit)
             {
                 this.swingsAtTarget = 0;
@@ -720,6 +828,59 @@ namespace MiningBot.Framework
             this.target = null;
             this.noProgressTicks = 0;
             this.waitTicks = 4;
+            this.state = State.Planning;
+        }
+
+        /// <summary>
+        /// Steps on a Volcano floor switch. Walking onto it normally presses it; this makes sure
+        /// by sending the same signal the game sends.
+        /// </summary>
+        private void PressSwitch(GameLocation here, Farmer player)
+        {
+            if (this.target == null)
+            {
+                this.state = State.Planning;
+                return;
+            }
+
+            Point tile = this.target.Tile;
+            here.performTouchAction(new[] { "DwarfSwitch" }, new Vector2(tile.X, tile.Y));
+
+            // If a switch refuses to register three times, stop trying it.
+            this.switchAttempts.TryGetValue(tile, out int attempts);
+            this.switchAttempts[tile] = attempts + 1;
+            if (attempts + 1 >= 3)
+            {
+                Logger.Trace($"The switch at {tile} isn't responding; skipping it.");
+                this.ignoredTiles.Add(tile);
+            }
+
+            // A gate takes about half a second to slide open once its last switch is pressed.
+            this.target = null;
+            this.noProgressTicks = 0;
+            this.waitTicks = 45;
+            this.state = State.Planning;
+        }
+
+        /// <summary>Opens a Volcano treasure chest the way clicking on it does. Its contents drop on the floor.</summary>
+        private void OpenChest(GameLocation here, Farmer player)
+        {
+            if (this.target == null)
+            {
+                this.state = State.Planning;
+                return;
+            }
+
+            Point tile = this.target.Tile;
+            player.Halt();
+            FaceTile(player, tile);
+            here.checkAction(new Location(tile.X, tile.Y), Game1.viewport, player);
+
+            // One try is enough: an opened chest stays where it is, so don't come back to it.
+            this.ignoredTiles.Add(tile);
+            this.target = null;
+            this.noProgressTicks = 0;
+            this.waitTicks = 60;
             this.state = State.Planning;
         }
 
@@ -805,7 +966,7 @@ namespace MiningBot.Framework
         /// <summary>Whether the thing the bot is heading for still exists.</summary>
         private static bool IsTargetStillThere(GameLocation here, Target target, ModConfig config)
         {
-            if (target.IsExit)
+            if (target.IsExit || target.Kind == TargetKind.Switch)
             {
                 return true;
             }
@@ -832,7 +993,7 @@ namespace MiningBot.Framework
 
         private void TakeExit(GameLocation here, Farmer player)
         {
-            if (this.target == null || here is not MineShaft shaft)
+            if (this.target == null)
             {
                 this.state = State.Planning;
                 return;
@@ -840,11 +1001,35 @@ namespace MiningBot.Framework
 
             player.Halt();
             FaceTile(player, this.target.Tile);
+            this.fellDownHole = false;
+            this.levelBeforeExit = 0;
 
-            if (this.target.Kind == TargetKind.Hole)
+            if (this.target.Kind == TargetKind.Stairs)
+            {
+                // Volcano stairs are a doorway: send the player through it, as walking in does.
+                Point stairs = this.target.Tile;
+                Warp? doorway = here.warps.FirstOrDefault(warp => warp.X == stairs.X && warp.Y == stairs.Y);
+                if (doorway == null)
+                {
+                    this.Ignore(this.target);
+                    this.target = null;
+                    this.state = State.Planning;
+                    return;
+                }
+
+                player.warpFarmer(doorway);
+            }
+            else if (here is not MineShaft shaft)
+            {
+                this.target = null;
+                this.state = State.Planning;
+                return;
+            }
+            else if (this.target.Kind == TargetKind.Hole)
             {
                 // Same thing the game does when you answer "jump" at a hole.
                 Logger.Trace($"Jumping down the hole at {this.target.Tile}.");
+                this.levelBeforeExit = shaft.mineLevel;
                 shaft.enterMineShaft();
                 this.fellDownHole = true;
             }
@@ -860,7 +1045,7 @@ namespace MiningBot.Framework
                     return;
                 }
 
-                this.fellDownHole = false;
+                this.levelBeforeExit = shaft.mineLevel;
             }
 
             if (this.swappedToWeapon)
@@ -869,7 +1054,6 @@ namespace MiningBot.Framework
                 this.swappedToWeapon = false;
             }
 
-            this.levelBeforeExit = shaft.mineLevel;
             this.target = null;
             this.changingFloorTicks = 0;
             this.state = State.ChangingFloor;
@@ -889,35 +1073,37 @@ namespace MiningBot.Framework
                 message.receiveLeftClick(0, 0, playSound: false);
             }
 
-            if (Game1.currentLocation is not MineShaft shaft || ReferenceEquals(shaft, this.location) || !Context.IsPlayerFree || Game1.fadeToBlack)
+            GameLocation arrived = Game1.currentLocation;
+            if (arrived == null || ReferenceEquals(arrived, this.location) || !Context.IsPlayerFree || Game1.fadeToBlack)
             {
                 return;
             }
 
-            // After a ladder, wait for the player to be handed back. After a fall the game can
-            // leave them frozen; the planning step deals with that.
+            // After a ladder or stairs, wait for the player to be handed back. After a fall the
+            // game can leave them frozen; the planning step deals with that.
             if (!this.fellDownHole && !Game1.player.CanMove)
             {
                 return;
             }
 
-            AreaKind? kind = Areas.Identify(shaft);
+            AreaKind? kind = Areas.Identify(arrived);
             if (kind == null)
             {
-                this.Stop("stop.left", HUDMessage.error_type, pause: false);
+                bool reachedTop = this.area == AreaKind.Volcano && arrived.Name == "Caldera";
+                this.Stop(reachedTop ? "stop.volcano_top" : "stop.left", reachedTop ? HUDMessage.achievement_type : HUDMessage.error_type, pause: false);
                 return;
             }
 
             ModConfig config = this.getConfig();
-            this.floorsDescended += Math.Max(1, shaft.mineLevel - this.levelBeforeExit);
-            this.BeginFloor(shaft, kind.Value, settleTicks: 20);
-            Logger.Info($"Arrived on floor {shaft.mineLevel}.");
+            this.floorsDescended += arrived is MineShaft shaft ? Math.Max(1, shaft.mineLevel - this.levelBeforeExit) : 1;
+            this.BeginFloor(arrived, kind.Value, settleTicks: 20);
+            Logger.Info($"Arrived in {arrived.NameOrUniqueName}.");
 
             if (config.FloorsPerRun > 0 && this.floorsDescended >= config.FloorsPerRun)
             {
                 this.Stop("stop.floor_limit", HUDMessage.achievement_type);
             }
-            else if (HasUnopenedChest(shaft))
+            else if (arrived is MineShaft treasureFloor && HasUnopenedChest(treasureFloor))
             {
                 // Don't run straight past a reward chest.
                 this.Stop("stop.treasure", HUDMessage.achievement_type);

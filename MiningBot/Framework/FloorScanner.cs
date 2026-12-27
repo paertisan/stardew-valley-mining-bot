@@ -34,6 +34,7 @@ namespace MiningBot.Framework
     class FloorScan
     {
         private readonly Point start;
+        private readonly Dictionary<Point, int> effort;
         private readonly Dictionary<Point, Point> cameFrom;
         private readonly Dictionary<Point, TargetKind> kinds;
         private readonly Dictionary<Point, ResourceClump> boulderAt;
@@ -53,9 +54,10 @@ namespace MiningBot.Framework
         /// <summary>Whether the scan stopped early at its effort limit, so there may be more farther away.</summary>
         public readonly bool Truncated;
 
-        public FloorScan(Point start, Dictionary<Point, Point> cameFrom, Dictionary<Point, TargetKind> kinds, Dictionary<Point, ResourceClump> boulderAt, List<Reachable> reachables, Reachable? exit, bool hasExit, int tilesExamined, bool truncated)
+        public FloorScan(Point start, Dictionary<Point, int> effort, Dictionary<Point, Point> cameFrom, Dictionary<Point, TargetKind> kinds, Dictionary<Point, ResourceClump> boulderAt, List<Reachable> reachables, Reachable? exit, bool hasExit, int tilesExamined, bool truncated)
         {
             this.start = start;
+            this.effort = effort;
             this.cameFrom = cameFrom;
             this.kinds = kinds;
             this.boulderAt = boulderAt;
@@ -66,15 +68,30 @@ namespace MiningBot.Framework
             this.Truncated = truncated;
         }
 
+        /// <summary>How much effort it takes to get to a tile, if the scan reached it.</summary>
+        public bool TryGetEffort(Point tile, out int effort)
+        {
+            return this.effort.TryGetValue(tile, out effort);
+        }
+
         /// <summary>
         /// Works out the next thing to do on the way to a goal. The route to the goal may run
         /// through rocks; this returns the first thing in the way (or the goal itself when the
         /// way is clear), together with the tile to stand on to deal with it.
         /// </summary>
-        public Target? FirstStepToward(Point goal)
+        /// <param name="standOn">
+        /// For a goal that is a plain floor tile to stand on (a switch): what to call it once
+        /// nothing is in the way.
+        /// </param>
+        public Target? FirstStepToward(Point goal, TargetKind? standOn = null)
         {
             if (goal == this.start)
             {
+                if (standOn != null)
+                {
+                    return new Target(goal, goal, standOn.Value, 0);
+                }
+
                 return this.kinds.TryGetValue(goal, out TargetKind here) ? new Target(goal, goal, here, 0) : null;
             }
 
@@ -103,7 +120,7 @@ namespace MiningBot.Framework
                 }
             }
 
-            return null;
+            return standOn != null ? new Target(goal, goal, standOn.Value, route.Count - 1) : null;
         }
     }
 
@@ -155,7 +172,12 @@ namespace MiningBot.Framework
         /// <param name="maxEffort">Don't look farther than this much effort away.</param>
         public static FloorScan Scan(GameLocation location, Farmer player, ModConfig config, HashSet<Point> ignoredTiles, Dictionary<Point, bool> terrain, bool allowHoles, int maxEffort)
         {
-            Dictionary<Point, TargetKind> exits = location is MineShaft shaft ? FindExits(shaft, allowHoles) : new Dictionary<Point, TargetKind>();
+            Dictionary<Point, TargetKind> exits = location switch
+            {
+                MineShaft shaft => FindExits(shaft, allowHoles),
+                VolcanoDungeon volcano => FindStairs(volcano),
+                _ => new Dictionary<Point, TargetKind>()
+            };
             foreach (Point ignored in ignoredTiles)
             {
                 exits.Remove(ignored);
@@ -269,8 +291,8 @@ namespace MiningBot.Framework
                         kinds[next] = kind.Value;
                     }
 
-                    // A way down is a destination, not something to walk through.
-                    if (kind != TargetKind.Ladder && kind != TargetKind.Hole)
+                    // A way out or a chest is a destination, not something to walk through.
+                    if (kind != TargetKind.Ladder && kind != TargetKind.Hole && kind != TargetKind.Stairs && kind != TargetKind.Chest)
                     {
                         queue.Enqueue(next, nextEffort);
                     }
@@ -295,6 +317,7 @@ namespace MiningBot.Framework
                 {
                     case TargetKind.Ladder:
                     case TargetKind.Hole:
+                    case TargetKind.Stairs:
                         if (exit == null || found.Effort < exit.Value.Effort)
                         {
                             exit = found;
@@ -318,7 +341,7 @@ namespace MiningBot.Framework
 
             reachables.AddRange(boulders.Values);
             reachables.Sort((a, b) => a.Effort.CompareTo(b.Effort));
-            return new FloorScan(start, cameFrom, kinds, boulderAt, reachables, exit, exits.Count > 0, effort.Count, truncated);
+            return new FloorScan(start, effort, cameFrom, kinds, boulderAt, reachables, exit, exits.Count > 0, effort.Count, truncated);
         }
 
         /// <summary>Whether the object on a tile is something the bot deals with, and what kind.</summary>
@@ -343,6 +366,12 @@ namespace MiningBot.Framework
             if (obj is BreakableContainer)
             {
                 return config.BreakContainers ? TargetKind.Container : null;
+            }
+
+            // Volcano chests spill their contents on the floor when opened, so the bot can open them.
+            if (obj is Chest chest)
+            {
+                return location is VolcanoDungeon && !chest.playerChest.Value && chest.Items.Count > 0 ? TargetKind.Chest : null;
             }
 
             // Quartz, crystals, mushrooms and anything else the game lets you pick up by hand.
@@ -466,12 +495,32 @@ namespace MiningBot.Framework
             return exits;
         }
 
+        /// <summary>Finds the stairs to the next floor of the Volcano Dungeon.</summary>
+        private static Dictionary<Point, TargetKind> FindStairs(VolcanoDungeon volcano)
+        {
+            Dictionary<Point, TargetKind> stairs = new();
+            int level = volcano.level.Value;
+            string nextFloor = VolcanoDungeon.GetLevelName(level + 1);
+
+            foreach (Warp warp in volcano.warps)
+            {
+                // The last floor leads out to the caldera, where the forge is.
+                if (warp.TargetName == nextFloor || (level == 9 && warp.TargetName == "Caldera"))
+                {
+                    stairs[new Point(warp.X, warp.Y)] = TargetKind.Stairs;
+                }
+            }
+
+            return stairs;
+        }
+
         /// <summary>What it costs, in walking steps, to clear something out of the way.</summary>
         private static int GetPrice(TargetKind kind, SObject? obj, int pickaxePower)
         {
             switch (kind)
             {
                 case TargetKind.Forage:
+                case TargetKind.Chest:
                     return StopCost + 1;
 
                 case TargetKind.Container:
@@ -509,10 +558,12 @@ namespace MiningBot.Framework
             {
                 terrain[tile] = true;
             }
-            else if (IsSolidWall(location, tile))
+            else if (location is not VolcanoDungeon && IsSolidWall(location, tile))
             {
                 // Only remember "blocked" for real walls. A tile blocked by a monster or some
-                // other object might open up later, so that gets checked again next time.
+                // other object might open up later, so that gets checked again next time. In
+                // the Volcano nothing blocked is remembered, because gates open and lava can
+                // be cooled.
                 terrain[tile] = false;
             }
 

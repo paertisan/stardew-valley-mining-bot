@@ -1,3 +1,11 @@
+# v1.4.1+walkfix
+
+Personal build of WaterBot 1.4.1 with one change.
+
+🐛 Bug Fix
+
+- The walking animation now plays while the bot moves the farmer. The game's keyboard handling was resetting it on every tick because no movement key was held.
+
 # v1.2.1
 
 🐛 Bug Fix

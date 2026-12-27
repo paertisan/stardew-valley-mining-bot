@@ -27,6 +27,7 @@ namespace WaterBot
             config = helper.ReadConfig<Config>();
             Logger.SetMonitor(Monitor);
             this.bot = new WaterBotController(helper);
+            WalkAnimationFix.Apply(this.ModManifest.UniqueID, () => this.bot?.active == true && Game1.player?.controller != null);
             // Set static reference to monitor for logging.
 
             helper.Events.Input.ButtonPressed += this.OnButtonPressed;

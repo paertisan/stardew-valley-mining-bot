@@ -31,6 +31,8 @@ namespace WaterBot
             // Set static reference to monitor for logging.
 
             helper.Events.Input.ButtonPressed += this.OnButtonPressed;
+            helper.Events.GameLoop.UpdateTicked += (s, e) => { if (Context.IsWorldReady) this.bot?.update(); };
+            helper.Events.Display.MenuChanged += (s, e) => this.bot?.onMenuChanged(e.OldMenu, e.NewMenu);
             helper.Events.GameLoop.GameLaunched += (s, e) => SetUpConfigMenu();
         }
 
@@ -113,6 +115,7 @@ namespace WaterBot
             public bool RefillOnFinish { get; set; } = false;
             public int RefillIfLower { get; set; } = 95;
             public bool RedoPathOnRefill { get; set; } = false;
+            public bool OpenMenuOnStop { get; set; } = true;
         }
 
         private void SetUpConfigMenu()
@@ -159,6 +162,13 @@ namespace WaterBot
                 tooltip: () => this.Helper.Translation.Get("config.redo_path_on_refill.desc"),
                 getValue: () => config.RedoPathOnRefill,
                 setValue: (bool b) => config.RedoPathOnRefill = b
+            );
+            configMenu.AddBoolOption(
+                mod: ModManifest,
+                name: () => this.Helper.Translation.Get("config.open_menu.name"),
+                tooltip: () => this.Helper.Translation.Get("config.open_menu.desc"),
+                getValue: () => config.OpenMenuOnStop,
+                setValue: (bool b) => config.OpenMenuOnStop = b
             );
         }
     }

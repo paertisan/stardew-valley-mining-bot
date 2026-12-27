@@ -1,6 +1,10 @@
-# v1.4.1+walkfix
+# v1.4.1+walkfix-pause
 
-Personal build of WaterBot 1.4.1 with one change.
+Personal build of WaterBot 1.4.1 with two changes.
+
+🚀 New Feature
+
+- When the bot finishes, runs out of energy or can't find water, it opens the backpack so the game is paused. The reason is shown again when the backpack is closed. Can be turned off in the settings.
 
 🐛 Bug Fix
 

@@ -11,5 +11,7 @@
   "config.refill_if_lower.name": "Refill if lower",
   "config.refill_if_lower.desc": "On refill after completion, it only refills if remaining percentage is less",
   "config.redo_path_on_refill.name": "Redo path on refill",
-  "config.redo_path_on_refill.desc": "When refilling the pathfinding is calculated again"
+  "config.redo_path_on_refill.desc": "When refilling the pathfinding is calculated again",
+  "config.open_menu.name": "Open the backpack when the bot stops",
+  "config.open_menu.desc": "When the bot finishes, runs out of energy or can't find water, open the backpack so the game is paused. Stopping it yourself with a button never opens the backpack."
 }

@@ -1,6 +1,7 @@
 ﻿using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
+using StardewValley.Menus;
 using StardewValley.Tools;
 using StardewValley.Pathfinding;
 
@@ -20,6 +21,15 @@ namespace WaterBot.Framework
         public List<ActionableTile> order;
         private ActionableTile? refillStation;
         public console? console;
+
+        // Pausing after the bot stops by itself. The bot's own steps can run on a background
+        // timer thread, so they only raise a flag here; the menu is opened from update(),
+        // which the game calls on its main thread.
+        private volatile bool pauseRequested;
+        private int pauseWaitTicks;
+        private IClickableMenu? stopMenu;
+        private string? stopMessage;
+        private int stopMessageType;
 
         public WaterBotController(IModHelper helper)
         {
@@ -321,6 +331,7 @@ namespace WaterBot.Framework
             this.active = false;
             Game1.player.controller = null;
             this.displayMessage(this.helper.Translation.Get("process.exhausted"), 3);
+            this.requestPause(this.helper.Translation.Get("process.exhausted"), 3);
         }
 
         /// <summary>
@@ -332,6 +343,7 @@ namespace WaterBot.Framework
             this.active = false;
             Game1.player.controller = null;
             this.displayMessage(this.helper.Translation.Get("process.waterless"), 3);
+            this.requestPause(this.helper.Translation.Get("process.waterless"), 3);
         }
 
         /// <summary>
@@ -343,6 +355,73 @@ namespace WaterBot.Framework
             this.active = false;
             Game1.player.controller = null;
             this.displayMessage(this.helper.Translation.Get("process.end"), 1);
+            this.requestPause(this.helper.Translation.Get("process.end"), 1);
+        }
+
+        /// <summary>
+        /// Asks for the backpack to be opened, which pauses the game, now that the bot has
+        /// stopped by itself. Does nothing if the player turned the setting off.
+        /// </summary>
+        ///
+        /// <param name="message">Banner text to show again when the backpack is closed.</param>
+        /// <param name="type">Banner type.</param>
+        private void requestPause(string message, int type)
+        {
+            if (WaterBot.config?.OpenMenuOnStop != true) return;
+
+            this.stopMessage = message;
+            this.stopMessageType = type;
+            this.pauseWaitTicks = 0;
+            this.pauseRequested = true;
+        }
+
+        /// <summary>
+        /// Called on every game tick, on the game's main thread. Opens the backpack if the bot
+        /// asked for a pause.
+        /// </summary>
+        public void update()
+        {
+            if (!this.pauseRequested) return;
+
+            // The player already started the bot again.
+            if (this.active)
+            {
+                this.pauseRequested = false;
+                return;
+            }
+
+            // Wait for a watering animation, cutscene or other menu to finish first.
+            if (!Context.IsPlayerFree || Game1.fadeToBlack || Game1.player.UsingTool)
+            {
+                if (++this.pauseWaitTicks > 300)
+                {
+                    this.pauseRequested = false;
+                }
+                return;
+            }
+
+            this.pauseRequested = false;
+            this.stopMenu = new GameMenu();
+            Game1.activeClickableMenu = this.stopMenu;
+        }
+
+        /// <summary>
+        /// Called when a menu opens or closes. When the player closes the backpack the bot
+        /// opened, the reason it stopped is shown again so it isn't missed.
+        /// </summary>
+        public void onMenuChanged(IClickableMenu? oldMenu, IClickableMenu? newMenu)
+        {
+            if (this.stopMenu == null || !ReferenceEquals(oldMenu, this.stopMenu)) return;
+
+            this.stopMenu = null;
+            if (newMenu == null && this.stopMessage != null)
+            {
+                string message = this.stopMessage;
+                Game1.hudMessages.RemoveAll(shown => shown.message == message);
+                this.displayMessage(message, this.stopMessageType);
+            }
+
+            this.stopMessage = null;
         }
 
         /// <summary>

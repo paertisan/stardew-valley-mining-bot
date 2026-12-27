@@ -1,3 +1,7 @@
+# MiningBot v0.3.0
+
+- When the bot stops by itself, it opens the backpack so the game is paused. The reason is shown again when the backpack is closed. Can be turned off in the settings.
+
 # MiningBot v0.2.0
 
 - "Resources first" and "Clear the floor" now pick up loose items such as quartz, fire quartz, earth crystals and frozen tears.

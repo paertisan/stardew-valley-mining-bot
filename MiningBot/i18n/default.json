@@ -51,5 +51,7 @@
   "config.stop_time.name": "Stop at time",
   "config.stop_time.desc": "Game clock time to stop at, e.g. 2400 is midnight and 2600 is 2am.",
   "config.stop_inventory.name": "Stop when backpack is full",
-  "config.stop_inventory.desc": "Stop when there is no empty backpack slot left."
+  "config.stop_inventory.desc": "Stop when there is no empty backpack slot left.",
+  "config.open_menu.name": "Open the backpack when the bot stops",
+  "config.open_menu.desc": "When the bot stops by itself, open the backpack so the game is paused until you take over. Stopping it yourself with a button never opens the backpack."
 }

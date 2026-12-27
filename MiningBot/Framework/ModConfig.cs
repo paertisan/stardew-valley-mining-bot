@@ -32,5 +32,6 @@ namespace MiningBot.Framework
         public int StopBelowStamina { get; set; } = 15;
         public int StopAtTime { get; set; } = 2400;
         public bool StopWhenInventoryFull { get; set; } = true;
+        public bool OpenMenuOnStop { get; set; } = true;
     }
 }

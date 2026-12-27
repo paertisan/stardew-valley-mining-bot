@@ -2,6 +2,7 @@ using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
 using StardewValley.Locations;
+using StardewValley.Menus;
 using StardewValley.Monsters;
 using StardewValley.Objects;
 using StardewValley.Pathfinding;
@@ -87,6 +88,10 @@ namespace MiningBot.Framework
         private readonly HashSet<Monster> ignoredMonsters = new();
         private bool swappedToWeapon;
 
+        private IClickableMenu? stopMenu;
+        private string? stopMessageKey;
+        private int stopMessageType;
+
         public MiningBotController(IModHelper helper, Func<ModConfig> getConfig)
         {
             this.helper = helper;
@@ -143,7 +148,27 @@ namespace MiningBot.Framework
         /// <summary>Stops the bot because the player pressed a button.</summary>
         public void Interrupt()
         {
-            this.Stop("process.interrupt", HUDMessage.achievement_type);
+            this.Stop("process.interrupt", HUDMessage.achievement_type, pause: false);
+        }
+
+        /// <summary>
+        /// Called when a menu opens or closes. When the player closes the backpack that the bot
+        /// opened on stopping, the reason for the stop is shown again so it isn't missed.
+        /// </summary>
+        public void OnMenuChanged(IClickableMenu? oldMenu, IClickableMenu? newMenu)
+        {
+            if (this.stopMenu == null || !ReferenceEquals(oldMenu, this.stopMenu))
+            {
+                return;
+            }
+
+            this.stopMenu = null;
+            if (newMenu == null && this.stopMessageKey != null)
+            {
+                this.ShowMessage(this.stopMessageKey, this.stopMessageType);
+            }
+
+            this.stopMessageKey = null;
         }
 
         /// <summary>Stops the bot quietly, e.g. when returning to the title screen.</summary>
@@ -152,9 +177,12 @@ namespace MiningBot.Framework
             this.state = State.Idle;
             this.target = null;
             this.foe = null;
+            this.stopMenu = null;
+            this.stopMessageKey = null;
         }
 
-        private void Stop(string messageKey, int messageType)
+        /// <param name="pause">Whether to open the backpack, which pauses the game, if the player has that setting on.</param>
+        private void Stop(string messageKey, int messageType, bool pause = true)
         {
             if (!this.Active)
             {
@@ -183,6 +211,15 @@ namespace MiningBot.Framework
 
             this.swappedToWeapon = false;
             this.ShowMessage(messageKey, messageType);
+
+            // Open the backpack so the game is paused until the player is ready to take over.
+            if (pause && this.getConfig().OpenMenuOnStop && Context.IsPlayerFree && !Game1.fadeToBlack && Game1.currentLocation is MineShaft)
+            {
+                this.stopMenu = new GameMenu();
+                this.stopMessageKey = messageKey;
+                this.stopMessageType = messageType;
+                Game1.activeClickableMenu = this.stopMenu;
+            }
         }
 
         /*********
@@ -1000,7 +1037,9 @@ namespace MiningBot.Framework
 
         private void ShowMessage(string key, int type)
         {
-            Game1.addHUDMessage(new HUDMessage(this.helper.Translation.Get(key), type));
+            string text = this.helper.Translation.Get(key);
+            Game1.hudMessages.RemoveAll(message => message.message == text);
+            Game1.addHUDMessage(new HUDMessage(text, type));
         }
     }
 }

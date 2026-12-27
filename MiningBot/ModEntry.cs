@@ -32,6 +32,7 @@ namespace MiningBot
 
             helper.Events.Input.ButtonPressed += this.OnButtonPressed;
             helper.Events.GameLoop.UpdateTicked += this.OnUpdateTicked;
+            helper.Events.Display.MenuChanged += (s, e) => this.bot?.OnMenuChanged(e.OldMenu, e.NewMenu);
             helper.Events.GameLoop.DayEnding += (s, e) => this.bot?.Reset();
             helper.Events.GameLoop.ReturnedToTitle += (s, e) => this.bot?.Reset();
             helper.Events.GameLoop.GameLaunched += (s, e) => this.SetUpConfigMenu();
@@ -218,6 +219,13 @@ namespace MiningBot
                 tooltip: () => i18n.Get("config.stop_inventory.desc"),
                 getValue: () => this.config.StopWhenInventoryFull,
                 setValue: value => this.config.StopWhenInventoryFull = value
+            );
+            configMenu.AddBoolOption(
+                mod: this.ModManifest,
+                name: () => i18n.Get("config.open_menu.name"),
+                tooltip: () => i18n.Get("config.open_menu.desc"),
+                getValue: () => this.config.OpenMenuOnStop,
+                setValue: value => this.config.OpenMenuOnStop = value
             );
         }
     }

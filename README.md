@@ -37,7 +37,7 @@ When the target is the ladder, it goes down and starts over on the next floor.
 Two things are checked constantly and interrupt the loop:
 
 - **Monsters.** If one comes within range, the bot stops, switches to the strongest weapon on your toolbar, faces the monster and swings. When nothing is in range it switches back to the pickaxe. It does not dodge or chase.
-- **Stop conditions.** The bot stops by itself when your health or energy is low, when it gets late, when your backpack is full, when a floor has an unopened treasure chest, or when there is nothing left it can do.
+- **Stop conditions.** The bot stops by itself when your health or energy is low, when it gets late, when your backpack is full, when a floor has an unopened treasure chest, or when there is nothing left it can do. When that happens it opens your backpack, which pauses the game, and shows the reason again when you close it.
 
 ## Settings
 
@@ -55,6 +55,7 @@ Two things are checked constantly and interrupt the loop:
 | Stop below energy | 15 | Stops when energy drops to this amount. |
 | Stop at time | 2400 | Game clock time to stop at (2400 is midnight). |
 | Stop when backpack is full | On | Stops when no backpack slot is empty. |
+| Open the backpack when the bot stops | On | When the bot stops by itself, the backpack opens so the game is paused until you take over. |
 
 ## The walking animation
 

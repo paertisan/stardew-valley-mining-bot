@@ -169,6 +169,13 @@ namespace MiningBot
                 getValue: () => this.config.UseHoles,
                 setValue: value => this.config.UseHoles = value
             );
+            configMenu.AddBoolOption(
+                mod: this.ModManifest,
+                name: () => i18n.Get("config.use_watering_can.name"),
+                tooltip: () => i18n.Get("config.use_watering_can.desc"),
+                getValue: () => this.config.UseWateringCan,
+                setValue: value => this.config.UseWateringCan = value
+            );
             configMenu.AddNumberOption(
                 mod: this.ModManifest,
                 name: () => i18n.Get("config.floors_per_run.name"),

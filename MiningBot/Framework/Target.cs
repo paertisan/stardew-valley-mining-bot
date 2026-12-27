@@ -37,7 +37,13 @@ namespace MiningBot.Framework
         Switch,
 
         /// <summary>An unopened treasure chest in the Volcano Dungeon. Opening it spills its contents on the floor.</summary>
-        Chest
+        Chest,
+
+        /// <summary>A tile of Volcano lava. One splash from the watering can cools it into ground that can be walked on.</summary>
+        Lava,
+
+        /// <summary>Water the watering can is refilled from: the pools on the Volcano's entrance and dwarf-shop floors.</summary>
+        Refill
     }
 
     /// <summary>
@@ -71,6 +77,9 @@ namespace MiningBot.Framework
         public bool IsStone => this.Kind == TargetKind.Rock || this.Kind == TargetKind.Resource;
 
         public bool IsBoulder => this.Kind == TargetKind.Boulder || this.Kind == TargetKind.ResourceBoulder;
+
+        /// <summary>Whether this is a job for the watering can instead of the pickaxe.</summary>
+        public bool UsesWateringCan => this.Kind == TargetKind.Lava || this.Kind == TargetKind.Refill;
 
         public bool IsExit => this.Kind == TargetKind.Ladder || this.Kind == TargetKind.Hole || this.Kind == TargetKind.Stairs;
     }

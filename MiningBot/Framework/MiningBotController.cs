@@ -101,6 +101,7 @@ namespace MiningBot.Framework
         private int fruitlessSwings;
         private readonly HashSet<Monster> ignoredMonsters = new();
         private bool swappedToWeapon;
+        private bool tookOutWateringCan;
 
         private IClickableMenu? stopMenu;
         private string? stopMessageKey;
@@ -216,13 +217,20 @@ namespace MiningBot.Framework
                     player.Halt();
                 }
 
-                if (this.swappedToWeapon && !player.UsingTool)
+                // Don't leave the player holding a pour the bot started.
+                if (player.UsingTool && player.canReleaseTool && player.CurrentTool is WateringCan)
+                {
+                    player.EndUsingTool();
+                }
+
+                if ((this.swappedToWeapon || this.tookOutWateringCan) && !player.UsingTool)
                 {
                     this.SelectPickaxe(player);
                 }
             }
 
             this.swappedToWeapon = false;
+            this.tookOutWateringCan = false;
             this.ShowMessage(messageKey, messageType);
 
             // Open the backpack so the game is paused until the player is ready to take over.
@@ -285,6 +293,13 @@ namespace MiningBot.Framework
             if (this.swingCooldown > 0)
             {
                 this.swingCooldown--;
+            }
+
+            // A watering can keeps pouring for as long as the button is held. The bot has no
+            // button to let go of, so it ends the pour itself.
+            if (player.UsingTool && player.canReleaseTool && player.CurrentTool is WateringCan && this.swingCooldown == 0)
+            {
+                player.EndUsingTool();
             }
 
             if (++this.noProgressTicks > NoProgressLimitTicks)
@@ -407,56 +422,147 @@ namespace MiningBot.Framework
             this.frozenTicks = 0;
 
             MiningMode mode = GetEffectiveMode(config, this.area);
-            bool allowHoles = this.area == AreaKind.SkullCavern && config.UseHoles && CanSurviveFall(player, config);
-
-            // Look nearby first. Only search the whole area when nothing close by fits. Volcano
-            // floors are small and their gates can be anywhere, so those are always searched whole.
-            int reach = this.area == AreaKind.Volcano ? int.MaxValue : NearbyEffort;
-            FloorScan scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, reach);
-            Reachable? goal = ChooseGoal(scan, mode, this.area);
-            if (goal == null && scan.Truncated)
-            {
-                scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, int.MaxValue);
-                goal = ChooseGoal(scan, mode, this.area);
-            }
-
-            Target? next = goal != null ? scan.FirstStepToward(goal.Value.Tile) : null;
+            Target? next;
 
             if (here is VolcanoDungeon volcano)
             {
-                // With the stairs gated off, the switches come first. The thorough modes also open
-                // side rooms before leaving.
-                bool leaving = goal != null && goal.Value.Kind == TargetKind.Stairs;
-                if (next == null || (leaving && mode != MiningMode.LadderFirst))
+                next = this.PlanVolcano(volcano, player, config, mode, out bool waitForGate, out FloorScan volcanoScan);
+                if (waitForGate)
                 {
-                    Target? floorSwitch = this.FindSwitch(scan, volcano);
-                    if (floorSwitch != null)
-                    {
-                        Logger.Trace($"{here.NameOrUniqueName}: heading for the switch at {floorSwitch.Tile}.");
-                        this.target = floorSwitch;
-                        this.BeginWalk(here, player, config);
-                        return;
-                    }
+                    this.waitTicks = 20;
+                    return;
+                }
 
-                    if (next == null && IsGateOpening(volcano))
-                    {
-                        this.waitTicks = 20;
-                        return;
-                    }
+                if (next == null)
+                {
+                    this.StopBecauseNothingIsLeft(here, volcanoScan);
+                    return;
                 }
             }
-
-            if (goal == null || next == null)
+            else
             {
-                this.StopBecauseNothingIsLeft(here, scan);
-                return;
+                bool allowHoles = this.area == AreaKind.SkullCavern && config.UseHoles && CanSurviveFall(player, config);
+
+                // Look nearby first. Only search the whole area when nothing close by fits.
+                FloorScan scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, NearbyEffort);
+                Reachable? goal = ChooseGoal(scan, mode, this.area);
+                if (goal == null && scan.Truncated)
+                {
+                    scan = FloorScanner.Scan(here, player, config, this.ignoredTiles, this.terrain, allowHoles, int.MaxValue);
+                    goal = ChooseGoal(scan, mode, this.area);
+                }
+
+                next = goal != null ? scan.FirstStepToward(goal.Value.Tile) : null;
+                if (goal == null || next == null)
+                {
+                    this.StopBecauseNothingIsLeft(here, scan);
+                    return;
+                }
+
+                Logger.Trace($"{here.NameOrUniqueName}: heading for {goal.Value.Kind} at {goal.Value.Tile} (effort {goal.Value.Effort}; {scan.Reachables.Count} things in reach, {scan.TilesExamined} tiles examined, way down {(!scan.HasExit ? "not found" : scan.Exit == null ? "out of reach" : "in reach")}).");
             }
 
-            Logger.Trace($"{here.NameOrUniqueName}: heading for {goal.Value.Kind} at {goal.Value.Tile} (effort {goal.Value.Effort}); next is {next.Kind} at {next.Tile}, standing at {next.Stand}, {next.WalkDistance} steps away ({scan.Reachables.Count} things in reach, {scan.TilesExamined} tiles examined, way down {(!scan.HasExit ? "not found" : scan.Exit == null ? "out of reach" : "in reach")}).");
+            Logger.Trace($"{here.NameOrUniqueName}: next is {next.Kind} at {next.Tile}, standing at {next.Stand}, {next.WalkDistance} steps away.");
             this.target = next;
             this.swingsAtTarget = 0;
             this.missedSwings = 0;
             this.BeginWalk(here, player, config);
+        }
+
+        /// <summary>
+        /// Decides what to do next on a Volcano floor. In order: anything worth doing that can be
+        /// walked to; floor switches; things that need lava cooled with the watering can; a
+        /// refill for the can; and finally the stairs.
+        /// </summary>
+        /// <param name="waitForGate">Set when a gate is sliding open and the bot should just wait a moment.</param>
+        /// <param name="scan">The look at the floor the decision was based on.</param>
+        private Target? PlanVolcano(VolcanoDungeon volcano, Farmer player, ModConfig config, MiningMode mode, out bool waitForGate, out FloorScan scan)
+        {
+            waitForGate = false;
+
+            WateringCan? can = config.UseWateringCan ? FloorScanner.FindWateringCan(player) : null;
+            bool canIsEndless = can != null && (can.IsBottomless || player.hasWateringCanEnchantment);
+            int water = can == null ? 0 : canIsEndless ? int.MaxValue / 4 : can.WaterLeft;
+            bool wantRefill = can != null && !canIsEndless && can.WaterLeft < can.waterCanMax;
+
+            // First, the floor as it is: no lava crossings.
+            scan = FloorScanner.Scan(volcano, player, config, this.ignoredTiles, this.terrain, allowHoles: false, int.MaxValue, allowLava: false, wantRefill);
+            Reachable? goal = ChooseGoal(scan, mode, AreaKind.Volcano);
+            bool leaving = goal != null && goal.Value.Kind == TargetKind.Stairs;
+            bool thorough = mode != MiningMode.LadderFirst;
+
+            // 1. Something worth doing can be walked to.
+            if (goal != null && !leaving)
+            {
+                return scan.FirstStepToward(goal.Value.Tile);
+            }
+
+            // 2. Floor switches. Needed when the stairs are gated off; the thorough modes also
+            //    open side rooms before leaving.
+            if (goal == null || thorough)
+            {
+                Target? floorSwitch = this.FindSwitch(scan, volcano);
+                if (floorSwitch != null)
+                {
+                    return floorSwitch;
+                }
+
+                if (goal == null && IsGateOpening(volcano))
+                {
+                    waitForGate = true;
+                    return null;
+                }
+            }
+
+            // 3. The watering can, for what can't be reached on foot. It is always used for the
+            //    stairs; the thorough modes also use it for valuables, as long as enough water
+            //    is left to get out afterwards.
+            if (water > 0 && (goal == null || thorough))
+            {
+                FloorScan wet = FloorScanner.Scan(volcano, player, config, this.ignoredTiles, this.terrain, allowHoles: false, int.MaxValue, allowLava: true, wantRefill: false);
+                int waterToLeave = leaving || wet.Exit == null ? 0 : wet.CountOnRoute(wet.Exit.Value.Tile, TargetKind.Lava);
+
+                if (thorough)
+                {
+                    foreach (Reachable candidate in wet.Reachables)
+                    {
+                        // Water is too scarce to spend on plain rock.
+                        bool valuable = candidate.Kind != TargetKind.Rock && candidate.Kind != TargetKind.Boulder;
+                        if (valuable && wet.CountOnRoute(candidate.Tile, TargetKind.Lava) + waterToLeave <= water)
+                        {
+                            Logger.Trace($"Crossing lava for {candidate.Kind} at {candidate.Tile}.");
+                            return wet.FirstStepToward(candidate.Tile);
+                        }
+                    }
+                }
+
+                if (goal == null)
+                {
+                    if (wet.Exit != null && waterToLeave <= water)
+                    {
+                        Logger.Trace("Crossing lava to reach the stairs.");
+                        scan = wet;
+                        return wet.FirstStepToward(wet.Exit.Value.Tile);
+                    }
+
+                    // A gate switch on the far side of some lava.
+                    Target? farSwitch = this.FindSwitch(wet, volcano);
+                    if (farSwitch != null)
+                    {
+                        scan = wet;
+                        return farSwitch;
+                    }
+                }
+            }
+
+            // 4. Top up the can before leaving, on the two floors that have a pool.
+            if (leaving && wantRefill && scan.Refill != null)
+            {
+                return scan.FirstStepToward(scan.Refill.Value.Tile);
+            }
+
+            // 5. Leave.
+            return goal != null ? scan.FirstStepToward(goal.Value.Tile) : null;
         }
 
         private void StopBecauseNothingIsLeft(GameLocation here, FloorScan scan)
@@ -764,7 +870,9 @@ namespace MiningBot.Framework
             {
                 this.swingsAtTarget = 0;
                 this.missedSwings = 0;
-                this.swingLimit = MaxSwingsPerTarget;
+
+                // One splash cools a lava tile or fills the can. Allow a couple of retries.
+                this.swingLimit = this.target.UsesWateringCan ? 3 : MaxSwingsPerTarget;
 
                 // A big boulder with a weak pickaxe can legitimately take more swings than that.
                 if (this.target.Clump != null && Boulders.TryDescribe(this.target.Clump, FloorScanner.FindPickaxe(player), out _, out int swings))
@@ -909,7 +1017,24 @@ namespace MiningBot.Framework
                 return;
             }
 
-            if (!this.SelectPickaxe(player))
+            if (this.target.UsesWateringCan)
+            {
+                int canSlot = FindOnToolbar<WateringCan>(player);
+                if (canSlot < 0)
+                {
+                    this.Ignore(this.target);
+                    this.target = null;
+                    this.state = State.Planning;
+                    return;
+                }
+
+                if (player.CurrentToolIndex != canSlot)
+                {
+                    player.CurrentToolIndex = canSlot;
+                    this.tookOutWateringCan = true;
+                }
+            }
+            else if (!this.SelectPickaxe(player))
             {
                 this.Stop("stop.no_pickaxe", HUDMessage.error_type);
                 return;
@@ -969,6 +1094,17 @@ namespace MiningBot.Framework
             if (target.IsExit || target.Kind == TargetKind.Switch)
             {
                 return true;
+            }
+
+            if (target.Kind == TargetKind.Lava)
+            {
+                return here is VolcanoDungeon volcano && FloorScanner.IsLava(volcano, target.Tile);
+            }
+
+            if (target.Kind == TargetKind.Refill)
+            {
+                WateringCan? can = FloorScanner.FindWateringCan(Game1.player);
+                return can != null && can.WaterLeft < can.waterCanMax;
             }
 
             if (target.IsBoulder)

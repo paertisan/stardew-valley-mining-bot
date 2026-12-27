@@ -48,14 +48,18 @@ namespace MiningBot.Framework
         /// <summary>Whether the floor has a way down at all, reachable or not.</summary>
         public readonly bool HasExit;
 
+        /// <summary>The nearest place to refill the watering can, if the scan was asked to look for one.</summary>
+        public readonly Reachable? Refill;
+
         /// <summary>How many tiles the scan looked at.</summary>
         public readonly int TilesExamined;
 
         /// <summary>Whether the scan stopped early at its effort limit, so there may be more farther away.</summary>
         public readonly bool Truncated;
 
-        public FloorScan(Point start, Dictionary<Point, int> effort, Dictionary<Point, Point> cameFrom, Dictionary<Point, TargetKind> kinds, Dictionary<Point, ResourceClump> boulderAt, List<Reachable> reachables, Reachable? exit, bool hasExit, int tilesExamined, bool truncated)
+        public FloorScan(Point start, Dictionary<Point, int> effort, Dictionary<Point, Point> cameFrom, Dictionary<Point, TargetKind> kinds, Dictionary<Point, ResourceClump> boulderAt, List<Reachable> reachables, Reachable? exit, bool hasExit, Reachable? refill, int tilesExamined, bool truncated)
         {
+            this.Refill = refill;
             this.start = start;
             this.effort = effort;
             this.cameFrom = cameFrom;
@@ -72,6 +76,27 @@ namespace MiningBot.Framework
         public bool TryGetEffort(Point tile, out int effort)
         {
             return this.effort.TryGetValue(tile, out effort);
+        }
+
+        /// <summary>Counts how many tiles of one kind (lava, say) lie on the route to a goal, the goal included.</summary>
+        public int CountOnRoute(Point goal, TargetKind kind)
+        {
+            int count = 0;
+            Point current = goal;
+            for (int guard = 0; guard < 40000; guard++)
+            {
+                if (this.kinds.TryGetValue(current, out TargetKind found) && found == kind)
+                {
+                    count++;
+                }
+
+                if (current == this.start || !this.cameFrom.TryGetValue(current, out current))
+                {
+                    break;
+                }
+            }
+
+            return count;
         }
 
         /// <summary>
@@ -149,6 +174,12 @@ namespace MiningBot.Framework
         /// <summary>Extra steps charged for stopping and turning to deal with something.</summary>
         private const int StopCost = 2;
 
+        /// <summary>
+        /// What cooling one tile of lava costs. Set high on purpose: water is limited, so a route
+        /// should cross as little lava as it can even if that means a longer walk.
+        /// </summary>
+        private const int LavaPrice = 12;
+
         /// <summary>The tag Farm Type Manager puts on spawned items that are not meant to be picked up.</summary>
         private const string NotForPickupKey = "Esca.FarmTypeManager/CanBePickedUp";
 
@@ -170,8 +201,12 @@ namespace MiningBot.Framework
         /// </param>
         /// <param name="allowHoles">Whether Skull Cavern holes count as a way down right now.</param>
         /// <param name="maxEffort">Don't look farther than this much effort away.</param>
-        public static FloorScan Scan(GameLocation location, Farmer player, ModConfig config, HashSet<Point> ignoredTiles, Dictionary<Point, bool> terrain, bool allowHoles, int maxEffort)
+        /// <param name="allowLava">Whether Volcano lava may be crossed by cooling it with the watering can.</param>
+        /// <param name="wantRefill">Whether to look for somewhere to refill the watering can.</param>
+        public static FloorScan Scan(GameLocation location, Farmer player, ModConfig config, HashSet<Point> ignoredTiles, Dictionary<Point, bool> terrain, bool allowHoles, int maxEffort, bool allowLava = false, bool wantRefill = false)
         {
+            VolcanoDungeon? lavaFloor = allowLava ? location as VolcanoDungeon : null;
+
             Dictionary<Point, TargetKind> exits = location switch
             {
                 MineShaft shaft => FindExits(shaft, allowHoles),
@@ -268,9 +303,23 @@ namespace MiningBot.Framework
                             // A boulder covers four tiles but only has to be broken once.
                             price = ReferenceEquals(boulder, currentBoulder) ? 1 : StopCost + swings * StepsPerSwing;
                         }
-                        else if (!warpTiles.Contains(next) && IsWalkable(location, player, next, terrain))
+                        else if (warpTiles.Contains(next))
+                        {
+                            continue;
+                        }
+                        else if (IsWalkable(location, player, next, terrain))
                         {
                             price = 1;
+                        }
+                        else if (lavaFloor != null && !ignoredTiles.Contains(next) && IsLava(lavaFloor, next))
+                        {
+                            kind = TargetKind.Lava;
+                            price = LavaPrice;
+                        }
+                        else if (wantRefill && location.CanRefillWateringCanOnTile(next.X, next.Y))
+                        {
+                            kind = TargetKind.Refill;
+                            price = StopCost + StepsPerSwing;
                         }
                         else
                         {
@@ -291,8 +340,8 @@ namespace MiningBot.Framework
                         kinds[next] = kind.Value;
                     }
 
-                    // A way out or a chest is a destination, not something to walk through.
-                    if (kind != TargetKind.Ladder && kind != TargetKind.Hole && kind != TargetKind.Stairs && kind != TargetKind.Chest)
+                    // A way out, a chest or a pool is a destination, not something to walk through.
+                    if (kind != TargetKind.Ladder && kind != TargetKind.Hole && kind != TargetKind.Stairs && kind != TargetKind.Chest && kind != TargetKind.Refill)
                     {
                         queue.Enqueue(next, nextEffort);
                     }
@@ -302,6 +351,7 @@ namespace MiningBot.Framework
             List<Reachable> reachables = new();
             Dictionary<ResourceClump, Reachable> boulders = new();
             Reachable? exit = null;
+            Reachable? refill = null;
 
             foreach (KeyValuePair<Point, TargetKind> pair in kinds)
             {
@@ -324,6 +374,17 @@ namespace MiningBot.Framework
                         }
                         break;
 
+                    case TargetKind.Refill:
+                        if (refill == null || found.Effort < refill.Value.Effort)
+                        {
+                            refill = found;
+                        }
+                        break;
+
+                    // Lava is only ever something in the way, never something to go for.
+                    case TargetKind.Lava:
+                        break;
+
                     case TargetKind.Boulder:
                     case TargetKind.ResourceBoulder:
                         // List each boulder once, by whichever of its tiles is easiest to get to.
@@ -341,7 +402,7 @@ namespace MiningBot.Framework
 
             reachables.AddRange(boulders.Values);
             reachables.Sort((a, b) => a.Effort.CompareTo(b.Effort));
-            return new FloorScan(start, effort, cameFrom, kinds, boulderAt, reachables, exit, exits.Count > 0, effort.Count, truncated);
+            return new FloorScan(start, effort, cameFrom, kinds, boulderAt, reachables, exit, exits.Count > 0, refill, effort.Count, truncated);
         }
 
         /// <summary>Whether the object on a tile is something the bot deals with, and what kind.</summary>
@@ -391,6 +452,36 @@ namespace MiningBot.Framework
         public static bool IsResourceNode(SObject obj)
         {
             return obj.IsBreakableStone() && !PlainStoneIds.Contains(obj.ItemId);
+        }
+
+        /// <summary>Whether a Volcano tile is lava that hasn't been cooled yet.</summary>
+        public static bool IsLava(VolcanoDungeon volcano, Point tile)
+        {
+            // Floor 5 is the dwarf's shop; the pool there is water, not lava.
+            if (volcano.level.Value == 5 || volcano.waterTiles == null || !volcano.isTileOnMap(new Vector2(tile.X, tile.Y)))
+            {
+                return false;
+            }
+
+            // The pool by the entrance refills the can; it isn't lava either.
+            return volcano.waterTiles[tile.X, tile.Y]
+                && !volcano.IsCooledLava(tile.X, tile.Y)
+                && !volcano.CanRefillWateringCanOnTile(tile.X, tile.Y);
+        }
+
+        /// <summary>The watering can on the player's toolbar (the top row of the backpack), if there is one.</summary>
+        public static WateringCan? FindWateringCan(Farmer player)
+        {
+            int slots = Math.Min(12, player.Items.Count);
+            for (int i = 0; i < slots; i++)
+            {
+                if (player.Items[i] is WateringCan can)
+                {
+                    return can;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>Whether a Skull Cavern floor has a drop-down hole on it.</summary>

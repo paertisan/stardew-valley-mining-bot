@@ -1,3 +1,7 @@
+# MiningBot v0.6.0
+
+- In the Volcano, the bot switches to the watering can to cool lava when there is no other way to the stairs. The thorough modes also cross lava for chests and ore while enough water is left to get out. It refills the can at the pools on the entrance and dwarf-shop floors.
+
 # MiningBot v0.5.0
 
 - Works in the Volcano Dungeon: walks to the stairs, steps on floor switches to open dwarf gates, opens treasure chests, and stops at the top. Lava is treated as a wall.

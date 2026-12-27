@@ -12,7 +12,7 @@ This is an early version for personal use.
 | --- | --- |
 | The Mines | Floors 1-120. |
 | Skull Cavern | Takes ladders and, if you allow it, jumps down holes. |
-| Volcano Dungeon | Walks to the stairs, steps on floor switches to open gates, and opens treasure chests. Lava is treated as a wall. Stops at the top. |
+| Volcano Dungeon | Walks to the stairs, steps on floor switches to open gates, opens treasure chests, and cools lava with the watering can when needed. Stops at the top. |
 | Highlands Cavern (Stardew Valley Expanded) | One big map with no way down. The run ends when nothing is left. |
 | Iridium Quarry (Stardew Valley Expanded) | Same. The monsters here are far stronger than the bot's simple fighting can handle, so expect the low-health stop. |
 
@@ -20,7 +20,7 @@ In the two Expanded areas there is no ladder, so "Ladder first" behaves like "Re
 
 ## How to use
 
-1. Put a pickaxe (and a weapon, if you want it to fight) on your toolbar.
+1. Put a pickaxe on your toolbar, plus a weapon if you want it to fight and a watering can if you're heading into the Volcano.
 2. Go to one of the areas above.
 3. Either **right-click a rock while holding the pickaxe**, or press **B**.
 4. Press any button to take control back.
@@ -40,7 +40,8 @@ The Volcano works a little differently from the Mines, because the stairs are th
 - **Ladder first** heads straight for the stairs, digging through rocks only when that is quicker.
 - **Gates.** If the stairs are behind a dwarf gate, the bot walks over the gate's floor switches to open it. "Resources first" and "Clear the floor" also open side rooms this way before leaving.
 - **Chests.** Volcano chests spill their contents on the floor when opened, so the bot opens any it can reach, in every mode.
-- **Lava** is a wall. The bot doesn't use the watering can, so anything across lava is left alone. If lava is the only way to the stairs, the bot stops and says so.
+- **Lava.** With a watering can on your toolbar, the bot cools lava one tile at a time when there is no other way to the stairs, taking the route that uses the least water. "Resources first" and "Clear the floor" also cross lava for chests, ore and other valuables, but only while enough water is left to get out afterwards. Without a can, or with an empty one, lava is a wall, and the bot stops if it can't reach the stairs.
+- **Refilling.** The entrance floor and the dwarf-shop floor each have a pool. The bot tops the can up there before leaving the floor.
 
 ## Boulders
 
@@ -75,6 +76,7 @@ Two things are checked constantly and interrupt the loop:
 | Mode | Ladder first | See above. |
 | Start/stop key | B | Starts the bot in any area it works in. |
 | Take the ladder automatically | On | If off, the bot walks to the ladder and stops. |
+| Cool lava with the watering can | On | In the Volcano, cross lava when there is no other way. See above. |
 | Jump down holes in Skull Cavern | On | Holes drop 3-15 floors and cost 3 health per floor. The bot only jumps when the worst possible fall would still leave you above the low-health stop. |
 | Floors per run | 0 | Stop after this many floors. 0 means no limit. |
 | Break barrels and crates | On | Used by "Resources first" and "Clear the floor". |
